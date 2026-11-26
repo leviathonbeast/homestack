@@ -130,9 +130,13 @@
   }
 </script>
 
+{#snippet temp(d)}
+  {#if d?.temp != null}{d.temp}°C{:else if d?.asleep}<span class="dim sleep" title="Spun down: it wakes when it's read or written"><Icon name="moon" size={12} /> asleep</span>{:else}<span class="dim">–</span>{/if}
+{/snippet}
 {#snippet diskCell(devName, model, serial, missing, slot)}
   {@const d = diskByName(devName)}
-  <div class="slot-sm">{slot}</div>
+  <!-- On a phone the Temp column is hidden, so it's here, by the slot. -->
+  <div class="slot-sm">{slot}{#if d?.temp != null || d?.asleep}{' · '}{@render temp(d)}{/if}</div>
   {#if devName}<a href="/storage/disks/{encodeURIComponent(devName)}">{model || d?.model || 'Disk'}</a><div class="dim small mono">{serial || d?.serial} · {devName}{d?.powerOnHours ? ` · ${(d.powerOnHours / 8766).toFixed(1)} y` : ''}</div>
   {:else}<span class="dim">{missing}</span>{/if}
 {/snippet}
@@ -146,7 +150,7 @@
   {@const d = diskByName(devName)}
   <td class="hide-sm nowrap num" title={d ? `${bytes(d.readBytes)} read since the server started` : ''}>{io(d, 'readBps')}</td>
   <td class="hide-sm nowrap num" title={d ? `${bytes(d.writtenBytes)} written since the server started` : ''}>{io(d, 'writeBps')}</td>
-  <td class="hide-sm nowrap">{#if d?.temp != null}{d.temp}°C{:else if d?.asleep}<span class="dim sleep" title="Spun down: it wakes when it's read or written"><Icon name="moon" size={12} /> asleep</span>{:else}<span class="dim">–</span>{/if}</td>
+  <td class="hide-sm nowrap">{@render temp(d)}</td>
 {/snippet}
 {#snippet health(devName)}
   {@const w = warnings(diskByName(devName))}

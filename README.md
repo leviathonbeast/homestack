@@ -83,7 +83,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now homestack
 
 To update, run it again and then `sudo systemctl restart homestack`.
 
-To build it yourself instead, you need Go 1.27.3 or newer and Node 24 or newer (the Dockerfile uses golang:1.27.3-alpine3.24 and node:26-alpine3.24):
+To build it yourself instead, you need Go 1.27.4 or newer and Node 26 or newer (the Dockerfile uses golang:1.27.4-alpine3.24 and node:26-alpine3.24):
 
 ```bash
 make build          # builds the web UI, then bin/homestack

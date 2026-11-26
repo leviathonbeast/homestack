@@ -79,6 +79,18 @@ line_endings() {
   return 1
 }
 
+# Windows doesn't keep the executable bit, so a script committed from there
+# arrives on Linux as one that won't run ("Permission denied").
+executable_bits() {
+  local bad list
+  mapfile -t list < <(shell_scripts)
+  bad=$(git ls-files -s -- "${list[@]}" | awk -F'\t' '$1 !~ /^100755 / { print $2 }')
+  [ -z "$bad" ] && return 0
+  echo "These scripts need to be executable, or they won't run on Linux. Mark them with git update-index --chmod=+x <file>:"
+  echo "$bad"
+  return 1
+}
+
 gofmt_check() {
   local bad
   bad=$(git ls-files -z '*.go' | xargs -0 gofmt -l) || return 1
@@ -219,6 +231,7 @@ fi
 
 section "Repository"
 check "LF line endings" line_endings
+check "scripts are executable" executable_bits
 
 if touches '\.go$|^go\.(mod|sum)$|^staticcheck\.conf$'; then
   section "Go"
