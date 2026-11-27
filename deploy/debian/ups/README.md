@@ -23,13 +23,14 @@ Homestack's **UPS** page (in the sidebar; the UPS tiles on Storage and the Dashb
 
 - change the shutdown settings above (it rewrites the files below to match, restarts NUT, and puts everything back if NUT doesn't come back with them; not while on battery);
 - run the UPS's battery and front panel tests, and switch its beeper, when the model offers them;
+- set when the battery was put in, for its age (many UPSes don't keep it: CyberPower's report their maker's name instead). It's kept as `UPS_BATTERY_DATE` in `/etc/default/homestack-ups`, so backups have it;
 - change the UPS's own settings this model lets NUT change, from a short list: transfer voltages, sensitivity, the switch-off and switch-on delays, the battery warning level and dates.
 
 Every change asks first and says what it does. Homestack never offers a shutdown or load command, or the driver's own switches. It acts as its own NUT user, `homestack`, which the installer sets up allowed to change settings and to run only those tests and beeper commands (`instcmds` in `upsd.users`). Its password is in `/etc/nut/homestack.password` (root only); the host agent talks to upsd directly, so it never shows in the process list.
 
 | File | Installed as |
 | --- | --- |
-| `homestack-ups.conf` | `/etc/default/homestack-ups`: the timer and low-battery limits. Change them on the UPS page, or edit and re-run the installer |
+| `homestack-ups.conf` | `/etc/default/homestack-ups`: the timer and low-battery limits, and the battery's date. Change them on the UPS page, or edit and re-run the installer |
 | `ups.conf.in`, `upsmon.conf.in`, `upssched.conf.in` | `/etc/nut/` (generated; `upsd.conf` listens on localhost only; `upsd.users` has the `upsmon` and `homestack` users) |
 | `ups-event` | `/usr/local/sbin/`: alerts, and starts the shutdown when the timer runs out |
 | `ups-shutdown` | `/usr/local/sbin/`: upsmon's shutdown command |

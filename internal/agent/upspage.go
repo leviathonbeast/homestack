@@ -284,6 +284,9 @@ type UPSView struct {
 	Why       string       `json:"why,omitempty"` // why the UPS's settings can't be read or changed
 	Applying  bool         `json:"applying"`      // the shutdown settings are being applied
 	ApplyErr  string       `json:"applyError,omitempty"`
+	// When the battery was put in, as set on the page (YYYY-MM-DD; "" when
+	// it isn't). Kept in the settings file, so backups have it too.
+	BatteryDate string `json:"batteryDate,omitempty"`
 }
 
 func (a *Agent) upsView(ctx context.Context) UPSView {
@@ -293,6 +296,7 @@ func (a *Agent) upsView(ctx context.Context) UPSView {
 	v.Applying, v.ApplyErr = a.ups.applying, a.ups.applyErr
 	a.ups.mu.Unlock()
 	v.Shutdown = a.upsShutdown()
+	v.BatteryDate = a.upsBatteryDate()
 	if v.UPS == nil {
 		return v
 	}
@@ -734,6 +738,64 @@ func (a *Agent) waitNUT(ctx context.Context, ups, lowCharge string) error {
 	return errors.New(last)
 }
 
+// ---------- The battery's date ----------
+
+// Many UPSes don't keep when their battery was put in (CyberPower's report
+// their maker's name instead), so Homestack keeps it, in the settings file.
+var reBatteryDate = regexp.MustCompile(`(?m)^UPS_BATTERY_DATE=.*$`)
+
+func (a *Agent) upsBatteryDate() string {
+	m := reBatteryDate.FindString(readText(a.sys(upsDefaults)))
+	d := strings.Trim(strings.TrimPrefix(m, "UPS_BATTERY_DATE="), `"' `)
+	if _, err := time.Parse(time.DateOnly, d); err != nil {
+		return ""
+	}
+	return d
+}
+
+// upsSetBatteryDate sets the date (YYYY-MM-DD), or clears it ("").
+func (a *Agent) upsSetBatteryDate(date string) error {
+	date = strings.TrimSpace(date)
+	if date != "" {
+		t, err := time.Parse(time.DateOnly, date)
+		switch {
+		case err != nil:
+			return refuse("Give the date as YYYY-MM-DD.")
+		case t.After(time.Now()), t.Year() < 2000:
+			return refuse("%s can't be when the battery was put in.", date)
+		}
+	}
+	a.ups.mu.Lock()
+	applying := a.ups.applying
+	a.ups.mu.Unlock()
+	if applying { // that rewrites the same file
+		return refuse("The shutdown settings are being applied. Try again in a minute.")
+	}
+	p := a.sys(upsDefaults)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return refuse("%s isn't there: set the UPS up with deploy/debian/ups/install.sh first.", upsDefaults)
+	}
+	text, line := string(b), "UPS_BATTERY_DATE="+date
+	if reBatteryDate.MatchString(text) {
+		text = reBatteryDate.ReplaceAllLiteralString(text, line)
+	} else {
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		text += "\n# When the battery was put in (YYYY-MM-DD), for its age on Homestack's UPS page.\n" + line + "\n"
+	}
+	if err := rewriteInPlace(p, text); err != nil {
+		return err
+	}
+	if date == "" {
+		a.ups.note("info", "Cleared the battery's date.")
+	} else {
+		a.ups.note("info", "Set the battery's date: put in on "+date+".")
+	}
+	return nil
+}
+
 // ---------- API ----------
 
 type upsReq struct {
@@ -762,6 +824,8 @@ func (a *Agent) postUPS(w http.ResponseWriter, r *http.Request) {
 		err = a.upsSet(ctx, req.Name, req.Value)
 	case "command":
 		err = a.upsCommand(ctx, req.Name)
+	case "battery-date":
+		err = a.upsSetBatteryDate(req.Value)
 	case "shutdown":
 		err = a.upsApplyShutdown(ctx, req.After, req.LowCharge, req.LowRuntime)
 	default:

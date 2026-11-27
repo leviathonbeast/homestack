@@ -286,3 +286,40 @@ func TestUPSViewSendsLists(t *testing.T) {
 		}
 	}
 }
+
+// The battery's date is kept in the settings file (and so in backups).
+func TestBatteryDate(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "etc/default"), 0o755)
+	conf := filepath.Join(root, "etc/default/homestack-ups")
+	os.WriteFile(conf, []byte(readText("../../deploy/debian/ups/homestack-ups.conf")), 0o644)
+	a := New(Options{StateDir: t.TempDir(), SysRoot: root, Runner: &scriptRunner{out: map[string]string{}}})
+
+	if a.upsBatteryDate() != "" {
+		t.Fatal("the template sets no date")
+	}
+	for _, bad := range []string{"1/3/2024", "2024-13-01", time.Now().AddDate(0, 1, 0).Format(time.DateOnly), "1999-12-31"} {
+		if err := a.upsSetBatteryDate(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	if err := a.upsSetBatteryDate("2024-03-01"); err != nil {
+		t.Fatal(err)
+	}
+	text := readText(conf)
+	if a.upsBatteryDate() != "2024-03-01" || strings.Count(text, "UPS_BATTERY_DATE=") != 1 || !strings.Contains(text, "UPS_SHUTDOWN_AFTER=300") {
+		t.Errorf("after setting:\n%s", text)
+	}
+	if err := a.upsSetBatteryDate(""); err != nil || a.upsBatteryDate() != "" {
+		t.Errorf("clear: %v %q", err, a.upsBatteryDate())
+	}
+	// A settings file from before the date existed gets the line added.
+	os.WriteFile(conf, []byte("UPS_SHUTDOWN_AFTER=300\nUPS_LOW_CHARGE=40\nUPS_LOW_RUNTIME=420"), 0o644)
+	if err := a.upsSetBatteryDate("2023-11-20"); err != nil || a.upsBatteryDate() != "2023-11-20" || !strings.HasPrefix(readText(conf), "UPS_SHUTDOWN_AFTER=300\nUPS_LOW_CHARGE=40\nUPS_LOW_RUNTIME=420\n") {
+		t.Errorf("added: %v\n%s", err, readText(conf))
+	}
+	os.Remove(conf)
+	if err := a.upsSetBatteryDate("2024-03-01"); err == nil {
+		t.Error("set without the settings file")
+	}
+}

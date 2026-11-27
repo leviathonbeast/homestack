@@ -50,8 +50,26 @@
     const f = num('input.frequency');
     return f == null ? null : f > 100 ? f / 10 : f;
   });
-  // The battery's date, when it's one: CyberPower puts its own name in battery.mfr.date.
+  // The battery's date, when the UPS reports one: CyberPower puts its own name in battery.mfr.date.
   const batteryDate = $derived([vars['battery.date'], vars['battery.mfr.date']].find((d) => d && /\d/.test(d)) || '');
+  // When it was put in: as set here (kept in /etc/default/homestack-ups), or as the UPS reports it.
+  const installed = $derived(v?.batteryDate || batteryDate);
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  let dateEdit = $state(null); // the date being picked, while setting it
+  const asDate = (d) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00` : d);
+  const months = $derived.by(() => {
+    const t = asDate(installed);
+    if (!installed || isNaN(t)) return null;
+    return (now.getFullYear() - t.getFullYear()) * 12 + now.getMonth() - t.getMonth() - (now.getDate() < t.getDate() ? 1 : 0);
+  });
+  function ageText(m) {
+    if (m < 1) return 'this month';
+    const y = Math.floor(m / 12), r = m % 12;
+    return [y ? `${y} year${y === 1 ? '' : 's'}` : '', r ? `${r} month${r === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') + ' ago';
+  }
+  const longDate = (d) => (isNaN(asDate(d)) ? d : asDate(d).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }));
 
   // ups.status flags, in words.
   const flagText = { OL: 'On mains', OB: 'On battery', LB: 'Battery low', HB: 'Battery high', RB: 'Replace the battery', CHRG: 'Charging', DISCHRG: 'Discharging', BYPASS: 'On bypass', CAL: 'Calibrating', OFF: 'Output off', OVER: 'Overloaded', TRIM: 'Lowering the voltage', BOOST: 'Raising the voltage', FSD: 'Shutting down' };
@@ -109,6 +127,11 @@
     } finally {
       busy = false;
     }
+  }
+
+  // The battery's date isn't a change to the UPS or the server: no question first.
+  async function saveDate(value) {
+    if (await post({ action: 'battery-date', value }, value ? `Battery date saved: ${longDate(value)}.` : 'Battery date cleared.')) dateEdit = null;
   }
 
   async function run(c) {
@@ -203,10 +226,28 @@
         <div class="card-body stack-v">
           <dl class="kv">
             {#if vars['battery.type']}<dt>Battery</dt><dd>{vars['battery.type']}{vars['battery.voltage.nominal'] ? `, ${vars['battery.voltage.nominal']} V` : ''}</dd>{/if}
-            {#if batteryDate}<dt>Battery date</dt><dd>{batteryDate}</dd>{/if}
+            <dt>Battery installed</dt>
+            <dd>
+              {#if dateEdit != null}
+                <span class="row">
+                  <input type="date" bind:value={dateEdit} max={today} aria-label="When the battery was put in" />
+                  <button class="sm primary" onclick={() => saveDate(dateEdit)} disabled={busy || !dateEdit}>Save</button>
+                  {#if v.batteryDate}<button class="sm ghost" onclick={() => saveDate('')} disabled={busy}>Clear</button>{/if}
+                  <button class="sm ghost" onclick={() => (dateEdit = null)}>Cancel</button>
+                </span>
+              {:else}
+                <span class="row">
+                  <span>{installed ? `${longDate(installed)}${months != null ? ` · ${ageText(months)}` : ''}` : 'Not set'}{#if installed && !v.batteryDate}<span class="dim small"> (as the UPS reports it)</span>{/if}</span>
+                  <button class="sm ghost" onclick={() => (dateEdit = v.batteryDate || today)} disabled={busy}>{v.batteryDate ? 'Change' : 'Set'}</button>
+                </span>
+              {/if}
+            </dd>
             <dt>Last self-test</dt><dd>{u.testResult || vars['ups.test.result'] || 'Not reported'}</dd>
             {#if vars['ups.beeper.status']}<dt>Beeper</dt><dd>{vars['ups.beeper.status']}</dd>{/if}
           </dl>
+          {#if months != null && months >= 36}
+            <div class="note {months >= 60 ? 'warning' : 'info'}"><Icon name="battery" size={16} /> <span>The battery is {Math.floor(months / 12)} years old. Sealed lead-acid UPS batteries usually last 3 to 5 years{months >= 60 ? ', so this one is due for replacing' : ''}: a deep battery test now and then shows how much runtime it still gives.</span></div>
+          {/if}
           {#if !v.canChange}
             <div class="note info"><Icon name="info" size={16} /> <span>{v.why}</span></div>
           {:else if tests.length || beeper.length}
@@ -315,6 +356,8 @@
   .card-body .note { margin-bottom: 0; }
   .note.error { background: var(--red-soft); color: var(--red-text); }
   .note.info { background: var(--surface-2); color: var(--text-2); }
+  .note.warning { background: var(--amber-soft); color: var(--amber-text); }
+  .kv input[type='date'] { width: 170px; }
   .note :global(svg) { flex: none; margin-top: 1px; }
   section.card { margin-bottom: 16px; }
   .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 14px; margin-bottom: 18px; }
