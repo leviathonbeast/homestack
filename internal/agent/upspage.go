@@ -338,6 +338,11 @@ func (a *Agent) upsView(ctx context.Context) UPSView {
 			}
 		}
 	}
+	// In upsCommands' order, not NUT's alphabetical one: the quick battery
+	// test before the deep one that runs the battery down.
+	slices.SortFunc(v.Commands, func(x, y UPSCommand) int {
+		return slices.Index(upsCommands, x.Name) - slices.Index(upsCommands, y.Name)
+	})
 	return v
 }
 

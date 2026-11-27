@@ -138,7 +138,7 @@ func TestUPSViewOffersOnlySafeThings(t *testing.T) {
 	for _, c := range v.Commands {
 		cmds = append(cmds, c.Name)
 	}
-	if !slices.Equal(cmds, []string{"beeper.disable", "test.battery.start.quick"}) {
+	if !slices.Equal(cmds, []string{"test.battery.start.quick", "beeper.disable"}) { // tests first
 		t.Errorf("commands %v (load.off and shutdown.return must never be offered)", cmds)
 	}
 }

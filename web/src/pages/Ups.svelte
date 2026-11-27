@@ -45,6 +45,13 @@
   const allVars = $derived(v?.vars ?? []);
   const vars = $derived(Object.fromEntries((v?.vars || []).map((x) => [x.name, x.value])));
   const num = (k) => (vars[k] != null && vars[k] !== '' && !isNaN(+vars[k]) ? +vars[k] : null);
+  // Mains frequency in Hz. Some UPSes (CyberPower's) report tenths: 497 is 49.7 Hz.
+  const hz = $derived.by(() => {
+    const f = num('input.frequency');
+    return f == null ? null : f > 100 ? f / 10 : f;
+  });
+  // The battery's date, when it's one: CyberPower puts its own name in battery.mfr.date.
+  const batteryDate = $derived([vars['battery.date'], vars['battery.mfr.date']].find((d) => d && /\d/.test(d)) || '');
 
   // ups.status flags, in words.
   const flagText = { OL: 'On mains', OB: 'On battery', LB: 'Battery low', HB: 'Battery high', RB: 'Replace the battery', CHRG: 'Charging', DISCHRG: 'Discharging', BYPASS: 'On bypass', CAL: 'Calibrating', OFF: 'Output off', OVER: 'Overloaded', TRIM: 'Lowering the voltage', BOOST: 'Raising the voltage', FSD: 'Shutting down' };
@@ -177,7 +184,7 @@
       <div class="card tile">
         <div class="label"><Icon name="plug" size={15} /> Mains</div>
         <div class="value">{u.inputVoltage != null ? `${Math.round(u.inputVoltage)} V` : '–'}</div>
-        <div class="foot">{num('input.voltage.nominal') ? `${num('input.voltage.nominal')} V nominal` : ''}{num('output.voltage') != null ? ` · output ${num('output.voltage')} V` : ''}{num('input.frequency') != null ? ` · ${num('input.frequency')} Hz` : ''}</div>
+        <div class="foot">{num('input.voltage.nominal') ? `${num('input.voltage.nominal')} V nominal` : ''}{num('output.voltage') != null ? ` · output ${num('output.voltage')} V` : ''}{hz != null ? ` · ${hz} Hz` : ''}</div>
       </div>
     </section>
 
@@ -196,7 +203,7 @@
         <div class="card-body stack-v">
           <dl class="kv">
             {#if vars['battery.type']}<dt>Battery</dt><dd>{vars['battery.type']}{vars['battery.voltage.nominal'] ? `, ${vars['battery.voltage.nominal']} V` : ''}</dd>{/if}
-            {#if vars['battery.date'] || vars['battery.mfr.date']}<dt>Battery date</dt><dd>{vars['battery.date'] || vars['battery.mfr.date']}</dd>{/if}
+            {#if batteryDate}<dt>Battery date</dt><dd>{batteryDate}</dd>{/if}
             <dt>Last self-test</dt><dd>{u.testResult || vars['ups.test.result'] || 'Not reported'}</dd>
             {#if vars['ups.beeper.status']}<dt>Beeper</dt><dd>{vars['ups.beeper.status']}</dd>{/if}
           </dl>
