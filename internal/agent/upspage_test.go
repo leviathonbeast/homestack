@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -261,5 +262,27 @@ func TestUPSMonitor(t *testing.T) {
 	again := &upsMonitor{path: m.path}
 	if _, ev := again.snapshot(); len(ev) != 4 {
 		t.Errorf("saved events: %d", len(ev))
+	}
+}
+
+// Before the first reading or event the page still gets lists, not null
+// (it crashed on a fresh install when events was null).
+func TestUPSViewSendsLists(t *testing.T) {
+	a, _ := upsHost(t)
+	b, err := json.Marshal(a.upsView(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"history":[]`, `"events":[]`} {
+		if !strings.Contains(string(b), k) {
+			t.Errorf("no %s in %s", k, b)
+		}
+	}
+	none := New(Options{StateDir: t.TempDir(), Runner: &scriptRunner{out: map[string]string{}}})
+	b, _ = json.Marshal(none.upsView(context.Background()))
+	for _, k := range []string{`"ups":null`, `"vars":[]`, `"settings":[]`, `"commands":[]`, `"history":[]`, `"events":[]`} {
+		if !strings.Contains(string(b), k) {
+			t.Errorf("without NUT, no %s in %s", k, b)
+		}
 	}
 }

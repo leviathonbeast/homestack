@@ -39,6 +39,10 @@
   });
 
   const u = $derived(v?.ups);
+  // Lists from the agent, empty when it sends none.
+  const events = $derived(v?.events ?? []);
+  const settings = $derived(v?.settings ?? []);
+  const allVars = $derived(v?.vars ?? []);
   const vars = $derived(Object.fromEntries((v?.vars || []).map((x) => [x.name, x.value])));
   const num = (k) => (vars[k] != null && vars[k] !== '' && !isNaN(+vars[k]) ? +vars[k] : null);
 
@@ -213,13 +217,13 @@
       </section>
 
       <section class="card">
-        <div class="card-header"><h2>Events</h2><span class="spacer"></span>{#if v.events.length > 8}<button class="sm ghost" onclick={() => (allEvents = !allEvents)}>{allEvents ? 'Fewer' : `All ${v.events.length}`}</button>{/if}</div>
+        <div class="card-header"><h2>Events</h2><span class="spacer"></span>{#if events.length > 8}<button class="sm ghost" onclick={() => (allEvents = !allEvents)}>{allEvents ? 'Fewer' : `All ${events.length}`}</button>{/if}</div>
         <div class="card-body">
-          {#if !v.events.length}
+          {#if !events.length}
             <div class="dim small">Nothing yet. Power cuts, low battery, self-tests, lost contact and changes made here are listed.</div>
           {:else}
             <ul class="events">
-              {#each allEvents ? v.events : v.events.slice(0, 8) as e, i (i)}
+              {#each allEvents ? events : events.slice(0, 8) as e, i (i)}
                 <li class={e.level}><Icon name={levelIcon[e.level] || 'info'} size={14} /><span class="grow">{e.text}</span><span class="dim small nowrap" title={dateTime(e.time)}>{ago(e.time)}</span></li>
               {/each}
             </ul>
@@ -250,11 +254,11 @@
 
     <section class="card">
       <div class="card-header"><h2>The UPS's settings</h2><span class="dim small hide-sm">Kept by the UPS itself</span></div>
-      {#if !v.settings.length}
+      {#if !settings.length}
         <div class="card-body dim small">This UPS doesn't let NUT change any of the settings Homestack offers{v.why ? '' : ' (transfer voltages, delays, sensitivity, battery dates)'}.</div>
       {:else}
         <div class="list">
-          {#each v.settings as s (s.name)}
+          {#each settings as s (s.name)}
             {@const t = settingText[s.name] || [s.name, '']}
             {@const val = edits[s.name] ?? s.value}
             <div class="setting">
@@ -280,12 +284,12 @@
     </section>
 
     <section class="card">
-      <div class="card-header"><h2>Everything NUT reports</h2><span class="spacer"></span><button class="sm ghost" onclick={() => (showAll = !showAll)}><Icon name={showAll ? 'chevron-down' : 'chevron-right'} size={13} /> {showAll ? 'Hide' : `Show ${v.vars.length} values`}</button></div>
+      <div class="card-header"><h2>Everything NUT reports</h2><span class="spacer"></span><button class="sm ghost" onclick={() => (showAll = !showAll)}><Icon name={showAll ? 'chevron-down' : 'chevron-right'} size={13} /> {showAll ? 'Hide' : `Show ${allVars.length} values`}</button></div>
       {#if showAll}
         <div class="table-wrap">
           <table class="table">
             <thead><tr><th>Name</th><th>Value</th></tr></thead>
-            <tbody>{#each v.vars as x (x.name)}<tr><td class="mono small">{x.name}</td><td class="small">{x.value}</td></tr>{/each}</tbody>
+            <tbody>{#each allVars as x (x.name)}<tr><td class="mono small">{x.name}</td><td class="small">{x.value}</td></tr>{/each}</tbody>
           </table>
         </div>
       {/if}

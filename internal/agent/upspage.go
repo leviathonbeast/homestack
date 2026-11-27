@@ -225,7 +225,15 @@ func (m *upsMonitor) snapshot() ([]UPSPoint, []UPSEvent) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.load()
-	return slices.Clone(m.history), slices.Clone(m.events)
+	// Lists, never null, even before the first reading or event.
+	h, e := slices.Clone(m.history), slices.Clone(m.events)
+	if h == nil {
+		h = []UPSPoint{}
+	}
+	if e == nil {
+		e = []UPSEvent{}
+	}
+	return h, e
 }
 
 // ---------- The page ----------
