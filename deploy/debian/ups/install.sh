@@ -25,7 +25,23 @@ pw=$(sed -n 's/^[[:space:]]*password = //p' /etc/nut/upsd.users 2>/dev/null | he
 echo 'MODE=standalone' > /etc/nut/nut.conf
 sed -e "s/@LOW_CHARGE@/$UPS_LOW_CHARGE/" -e "s/@LOW_RUNTIME@/$UPS_LOW_RUNTIME/" "$D/ups.conf.in" > /etc/nut/ups.conf
 printf 'LISTEN 127.0.0.1 3493\nLISTEN ::1 3493\n' > /etc/nut/upsd.conf
-printf '[upsmon]\n  password = %s\n  upsmon primary\n' "$pw" > /etc/nut/upsd.users
+# Homestack's own NUT user, for its UPS page: it may change the UPS's
+# settings and run its tests and beeper commands, nothing else (no shutdown
+# or load commands). The agent offers the same list (upsCommands in
+# internal/agent/upspage.go; a test checks they match). Its password is
+# kept for the host agent only, which talks to upsd directly, so it never
+# shows in the process list.
+hpw=$(cat /etc/nut/homestack.password 2>/dev/null || true)
+[ -n "$hpw" ] || hpw=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
+install -m 0600 -o root -g root /dev/null /etc/nut/homestack.password
+printf '%s\n' "$hpw" > /etc/nut/homestack.password
+{
+  printf '[upsmon]\n  password = %s\n  upsmon primary\n\n' "$pw"
+  printf '[homestack]\n  password = %s\n  actions = SET\n' "$hpw"
+  for cmd in test.battery.start.quick test.battery.start.deep test.battery.stop test.panel.start test.panel.stop beeper.enable beeper.disable beeper.mute beeper.toggle; do
+    printf '  instcmds = %s\n' "$cmd"
+  done
+} > /etc/nut/upsd.users
 sed "s/@PASSWORD@/$pw/" "$D/upsmon.conf.in" > /etc/nut/upsmon.conf
 sed "s/@SHUTDOWN_AFTER@/$UPS_SHUTDOWN_AFTER/g" "$D/upssched.conf.in" > /etc/nut/upssched.conf
 chown root:nut /etc/nut/*.conf /etc/nut/upsd.users

@@ -21,6 +21,7 @@ type UPS struct {
 	Power      *float64 `json:"power,omitempty"`   // W, if the UPS reports it
 	Nominal    *float64 `json:"nominalPower,omitempty"`
 	InputV     *float64 `json:"inputVoltage,omitempty"`
+	TestResult string   `json:"testResult,omitempty"` // the last self-test's result
 	Error      string   `json:"error,omitempty"`
 }
 
@@ -85,6 +86,7 @@ func (a *Agent) upsStatus(ctx context.Context) *UPS {
 			u.LowBattery = true
 		}
 	}
+	u.TestResult = m["ups.test.result"]
 	u.Charge, u.Load = fnum(m, "battery.charge"), fnum(m, "ups.load")
 	u.Power, u.Nominal, u.InputV = fnum(m, "ups.realpower"), fnum(m, "ups.realpower.nominal"), fnum(m, "input.voltage")
 	if r := fnum(m, "battery.runtime"); r != nil {

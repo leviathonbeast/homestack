@@ -25,18 +25,20 @@ import (
 
 // Options configure the agent. Paths are overridable for tests.
 type Options struct {
-	Socket     string // /run/homestack/agent.sock
-	StateDir   string // /var/lib/homestack-agent
-	LogDir     string // /var/log/homestack-agent
-	SysRoot    string // "" = real /sys
-	DataDir    string // Homestack's data folder (for Discord settings), may be unavailable
-	Version    string
-	Runner     Runner
-	ScriptsDir string // /usr/local/sbin
-	LockFile   string // /run/lock/homestack-array.lock
-	NetDir     string // /etc/systemd/network
-	Source     string // Homestack's source folder, where install.sh ran from ("" = unknown)
-	Interval   time.Duration
+	Socket      string // /run/homestack/agent.sock
+	StateDir    string // /var/lib/homestack-agent
+	LogDir      string // /var/log/homestack-agent
+	SysRoot     string // "" = real /sys
+	DataDir     string // Homestack's data folder (for Discord settings), may be unavailable
+	Version     string
+	Runner      Runner
+	ScriptsDir  string // /usr/local/sbin
+	LockFile    string // /run/lock/homestack-array.lock
+	NetDir      string // /etc/systemd/network
+	Source      string // Homestack's source folder, where install.sh ran from ("" = unknown)
+	Interval    time.Duration
+	NUTAddr     string // upsd: 127.0.0.1:3493
+	NUTPassword string // Homestack's NUT password: /etc/nut/homestack.password
 }
 
 // Runner runs external commands (swapped for fakes in tests).
@@ -65,6 +67,7 @@ type Agent struct {
 	fans  *fanController
 	net   *netManager
 	arc   *arcManager
+	ups   *upsMonitor // the UPS page's history and events (upspage.go)
 
 	xattr xattrOps    // mergerfs control files (faked in tests)
 	lay   layoutCache // where the storage is mounted (layout.go)
@@ -137,6 +140,7 @@ func New(opt Options) *Agent {
 	a.net = newNetManager(a)
 	a.arc = newARCManager(a)
 	a.io = newIOTracker()
+	a.ups = &upsMonitor{path: filepath.Join(opt.StateDir, "ups.json")}
 	return a
 }
 
@@ -222,6 +226,7 @@ func (a *Agent) refresh(ctx context.Context) {
 	st.Fans, st.Sensors = a.fans.view()
 	st.Totals = totals(st.Pools)
 	st.UPS = a.upsStatus(ctx)
+	a.ups.observe(st.UPS, st.Updated)
 	st.Slots = a.slots(ctx, st.Pools, st.Disks, st.Parity, false)
 	a.rememberDisks(st.Pools, st.Disks, st.Slots)
 	st.Replace = a.replaceSummary()
@@ -354,6 +359,8 @@ func (a *Agent) routes() http.Handler {
 	mux.HandleFunc("GET /v1/zfs/arc", a.arc.getARC)
 	mux.HandleFunc("PUT /v1/zfs/arc", a.arc.putARC)
 	mux.HandleFunc("GET /v1/replace", a.getReplace)
+	mux.HandleFunc("GET /v1/ups", a.getUPS)
+	mux.HandleFunc("POST /v1/ups", a.postUPS)
 	mux.HandleFunc("POST /v1/replace", a.postReplace)
 	mux.HandleFunc("GET /v1/array", a.getArray)
 	mux.HandleFunc("POST /v1/array", a.postArray)

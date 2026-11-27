@@ -202,7 +202,7 @@
       </a>
       {#if st.ups}
         {@const u = st.ups}
-        <a class="card mini" href="/storage">
+        <a class="card mini" href="/ups">
           <div class="label"><Icon name="power" size={14} /> UPS</div>
           <div class="mv {u.error ? 'amber-t' : u.onBattery ? 'red-t' : 'green-t'}">{u.error ? 'No contact' : u.onBattery ? 'On battery' : 'On mains'}</div>
           <div class="foot">{u.charge != null ? `${Math.round(u.charge)}%` : ''}{u.runtime != null ? ` · ${Math.round(u.runtime / 60)} min` : ''}{u.load != null ? ` · ${Math.round(u.load)}% load` : ''}</div>

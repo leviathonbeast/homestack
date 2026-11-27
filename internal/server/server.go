@@ -201,6 +201,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/host/files/content", a(s.proxyAgent("PUT", "/v1/files/content")))
 	mux.HandleFunc("GET /api/host/replace", a(s.proxyAgent("GET", "/v1/replace")))
 	mux.HandleFunc("POST /api/host/replace", a(s.proxyAgent("POST", "/v1/replace")))
+	mux.HandleFunc("GET /api/host/ups", a(s.proxyAgent("GET", "/v1/ups")))
+	mux.HandleFunc("POST /api/host/ups", a(s.proxyAgent("POST", "/v1/ups")))
 	mux.HandleFunc("GET /api/host/array", a(s.proxyAgent("GET", "/v1/array")))
 	mux.HandleFunc("POST /api/host/array", a(s.proxyAgent("POST", "/v1/array")))
 	mux.HandleFunc("GET /api/host/spindown", a(s.proxyAgent("GET", "/v1/spindown")))

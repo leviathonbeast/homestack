@@ -15,12 +15,22 @@ For the CyberPower VP1600ELCD on USB. What happens in a power cut:
 
 For the last row to bring the server back, set the BIOS option **Restore on AC/Power Loss** to **Power On**.
 
-Other alerts: lost contact with the UPS for 5 minutes (then "reconnected"), and "battery needs replacing". The Storage page shows the UPS tile (mains/battery, charge, runtime, load).
+Other alerts: lost contact with the UPS for 5 minutes (then "reconnected"), and "battery needs replacing".
+
+## The UPS page
+
+Homestack's **UPS** page (in the sidebar; the UPS tiles on Storage and the Dashboard open it) shows everything NUT reports, the last 24 hours of load, battery and mains voltage, and the UPS's events (power cuts, low battery, self-tests, lost contact, changes made there). From it you can:
+
+- change the shutdown settings above (it rewrites the files below to match, restarts NUT, and puts everything back if NUT doesn't come back with them; not while on battery);
+- run the UPS's battery and front panel tests, and switch its beeper, when the model offers them;
+- change the UPS's own settings this model lets NUT change, from a short list: transfer voltages, sensitivity, the switch-off and switch-on delays, the battery warning level and dates.
+
+Every change asks first and says what it does. Homestack never offers a shutdown or load command, or the driver's own switches. It acts as its own NUT user, `homestack`, which the installer sets up allowed to change settings and to run only those tests and beeper commands (`instcmds` in `upsd.users`). Its password is in `/etc/nut/homestack.password` (root only); the host agent talks to upsd directly, so it never shows in the process list.
 
 | File | Installed as |
 | --- | --- |
-| `homestack-ups.conf` | `/etc/default/homestack-ups`: the timer and low-battery limits. Edit, then re-run the installer |
-| `ups.conf.in`, `upsmon.conf.in`, `upssched.conf.in` | `/etc/nut/` (generated; `upsd.conf` listens on localhost only) |
+| `homestack-ups.conf` | `/etc/default/homestack-ups`: the timer and low-battery limits. Change them on the UPS page, or edit and re-run the installer |
+| `ups.conf.in`, `upsmon.conf.in`, `upssched.conf.in` | `/etc/nut/` (generated; `upsd.conf` listens on localhost only; `upsd.users` has the `upsmon` and `homestack` users) |
 | `ups-event` | `/usr/local/sbin/`: alerts, and starts the shutdown when the timer runs out |
 | `ups-shutdown` | `/usr/local/sbin/`: upsmon's shutdown command |
 

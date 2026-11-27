@@ -15,6 +15,7 @@
     features.host ? { href: '/shares', label: 'Shares', icon: 'share' } : null,
     features.host ? { href: '/files', label: 'Files', icon: 'folder' } : null,
     features.host ? { href: '/fans', label: 'Fans', icon: 'fan' } : null,
+    features.host ? { href: '/ups', label: 'UPS', icon: 'power' } : null,
     features.host ? { href: '/schedules', label: 'Schedules', icon: 'clock' } : null,
     { href: '/images', label: 'Images', icon: 'disc' },
     { href: '/volumes', label: 'Volumes', icon: 'database' },

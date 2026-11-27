@@ -304,7 +304,7 @@
       {#if st.ups}
         {@const u = st.ups}
         <div class="card tile">
-          <div class="label"><Icon name="power" size={15} /> UPS</div>
+          <div class="label"><Icon name="power" size={15} /> <a href="/ups">UPS</a></div>
           {#if u.error}
             <div class="value small-v amber-t">No contact</div><div class="foot">{u.error}</div>
           {:else}

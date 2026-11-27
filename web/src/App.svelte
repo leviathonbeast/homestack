@@ -26,6 +26,7 @@
   import ReplaceDisk from './pages/ReplaceDisk.svelte';
   import DiskDetail from './pages/DiskDetail.svelte';
   import Fans from './pages/Fans.svelte';
+  import Ups from './pages/Ups.svelte';
   import Schedules from './pages/Schedules.svelte';
   import Shares from './pages/Shares.svelte';
   import Files from './pages/Files.svelte';
@@ -48,6 +49,7 @@
     ['/storage/replace', ReplaceDisk],
     ['/storage/disks/:name/:tab?', DiskDetail],
     ['/fans', Fans],
+    ['/ups', Ups],
     ['/schedules', Schedules],
     ['/shares', Shares],
     ['/files', Files],
