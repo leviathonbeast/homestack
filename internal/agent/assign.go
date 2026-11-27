@@ -292,15 +292,13 @@ func (a *Agent) paritySlots(ctx context.Context, conf *snapConf, disks []Disk) [
 
 // parityCheck says why a parity slot can't be moved (replace-parity, the
 // disk works) or rebuilt (rebuild-parity, it doesn't) right now.
-func parityCheck(action string, s *ParitySlot, all []ParitySlot) error {
+func parityCheck(action string, s *ParitySlot) error {
 	if s == nil {
 		return refuse("There's no such parity level in snapraid.conf.")
 	}
-	for _, o := range all {
-		if o.Name != s.Name && !o.Mounted {
-			return refuse("%s isn't mounted either. One parity disk at a time: get it back or replace it first.", o.Label)
-		}
-	}
+	// Another parity disk being down doesn't stop this: each level is
+	// rebuilt from the data disks alone, and copying needs only this one.
+	// The job's parity sync waits until every level is back (stepSync).
 	switch {
 	case action == "replace-parity" && !s.Mounted:
 		return refuse("%s isn't mounted any more, so its parity can't be copied: it has to be rebuilt instead. Reload the page.", s.Label)
@@ -443,6 +441,20 @@ func (a *Agent) nextParity(ctx context.Context, p *assignPlan) (*NextSlot, strin
 	if ents, err := os.ReadDir(a.sys(s.Path)); s.Blocked == "" && err == nil && len(ents) > 0 {
 		s.Blocked = fmt.Sprintf("%s already exists and isn't empty.", s.Path)
 	}
+	// SnapRAID wants one content file more than there are parity levels,
+	// each on a different disk; otherwise the new level's first sync
+	// refuses, after the disk was erased.
+	if c := p.conf; c != nil && len(c.content) < l+1 && s.Blocked == "" {
+		ex := "/mnt/diskN"
+		for _, d := range c.data {
+			dir := strings.TrimRight(d.Path, "/")
+			if !slices.ContainsFunc(c.content, func(f string) bool { return strings.HasPrefix(f, dir+"/") }) {
+				ex = dir
+				break
+			}
+		}
+		s.Blocked = fmt.Sprintf("With %d parity levels SnapRAID needs at least %d content files, each on a different disk, and snapraid.conf lists %d. Add a content line for a disk that has none first (like content %s/snapraid.content), then run a parity sync.", l, l+1, len(c.content), ex)
+	}
 	for _, sl := range p.view.Parity {
 		if sl.Failing && s.Blocked == "" {
 			s.Blocked = fmt.Sprintf("%s is failing SMART. Replace it first.", sl.Label)
@@ -520,6 +532,23 @@ func (a *Agent) assignStart(ctx context.Context, req assignReq) error {
 	if err := a.notBusy(ctx); err != nil {
 		return err
 	}
+	op, err := a.assignOpFor(ctx, req)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.Confirm) != op.NewSerial {
+		return refuse("Type the disk's serial number (%s) to confirm.", op.NewSerial)
+	}
+	a.saveOp(op)
+	a.notifyHost(notify.Warning, opTitle(op), startMessage(op))
+	return a.runReplaceJob()
+}
+
+// assignOpFor builds the add or parity job a request asks for, steps and
+// checkpoint included, or says why it can't start.
+func (a *Agent) assignOpFor(ctx context.Context, req assignReq) (*ReplaceOp, error) {
+	// The package's refuse, with no job beside it.
+	refuse := func(f string, args ...any) (*ReplaceOp, error) { return nil, refuse(f, args...) }
 	p := a.planAssign(ctx)
 	v := p.view
 	if v.Blocked != "" {
@@ -555,7 +584,7 @@ func (a *Agent) assignStart(ctx context.Context, req assignReq) error {
 		}
 		args, err := a.templateArgs(ctx, p.template)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		op.Snap, op.Pool, op.Path, op.Template, op.CreateArgs = s.Name, s.Pool, s.Path, p.template, args
 		if req.Folders {
@@ -585,8 +614,8 @@ func (a *Agent) assignStart(ctx context.Context, req assignReq) error {
 		if v.ParityBlocked != "" {
 			return refuse("%s", v.ParityBlocked)
 		}
-		if err := parityCheck(req.Action, s, v.Parity); err != nil {
-			return err
+		if err := parityCheck(req.Action, s); err != nil {
+			return nil, err
 		}
 		if c.NotSwap[s.Name] != "" {
 			return refuse("%s", c.NotSwap[s.Name])
@@ -597,6 +626,11 @@ func (a *Agent) assignStart(ctx context.Context, req assignReq) error {
 		op.Snap, op.Pool, op.Path, op.ParityFile, op.Level = s.Name, strings.ToLower(s.Label), s.Mount, s.File, s.Level
 		op.FSType, op.OldUUID, op.Used = s.FSType, s.UUID, s.Used
 		op.OldDevice, op.OldModel, op.OldSerial, op.OldSize = s.Device, s.Model, s.Serial, s.Size
+		for _, o := range v.Parity {
+			if o.Name != s.Name && o.Mounted {
+				op.OtherParity++
+			}
+		}
 		if req.Action == "replace-parity" {
 			op.TempMount = s.Mount + "-new"
 		} else {
@@ -605,20 +639,16 @@ func (a *Agent) assignStart(ctx context.Context, req assignReq) error {
 	default:
 		return refuse("Unknown action.")
 	}
-	if strings.TrimSpace(req.Confirm) != c.Serial {
-		return refuse("Type the disk's serial number (%s) to confirm.", c.Serial)
-	}
 	op.Steps = assignSteps(op)
-	a.saveOp(op)
-	a.notifyHost(notify.Warning, opTitle(op), startMessage(op))
-	return a.runReplaceJob()
+	addCheckpoint(op)
+	return op, nil
 }
 
 // assignSteps are the steps of an add or a parity move.
 func assignSteps(op *ReplaceOp) []ReplaceStep {
 	mk := func(k, t string) ReplaceStep { return ReplaceStep{Key: k, Title: t, State: "pending"} }
 	hold, release := mk("hold", "Pause the mover and parity jobs"), mk("release", "Resume the mover and parity jobs")
-	wipe, format := mk("wipe", "Prepare the new disk"), mk("format", "Partition and format it ("+op.FSType+")")
+	wipe, format := mk("wipe", "Erase the new disk"), mk("format", "Partition and format it ("+op.FSType+")")
 	switch op.Method {
 	case "add-data":
 		folders := mk("folders", "Create the share folders on it")

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,21 +312,72 @@ func methodFor(s ArraySlot, all []ArraySlot, ps ParityStatus) (string, string) {
 	case "ONLINE":
 		return "copy", "It still works, so ZFS copies it straight to the new disk while it stays in use. Parity isn't needed and stays valid. The new disk goes in alongside it, so it needs a free SATA port. No free port? Shut down and swap the disks, and it's rebuilt from parity instead."
 	}
-	// Rebuilding needs parity and every other disk.
-	if !ps.Configured || !ps.Synced {
+	// Rebuilding needs parity: P parity levels rebuild while up to P disks
+	// are down at once, data and parity disks together.
+	levels := len(ps.Parity)
+	if !ps.Configured || !ps.Synced || levels == 0 {
 		return "", "It can't be rebuilt: there's no parity to rebuild it from."
 	}
+	var down []string // the other disks that are down
+	mounted := 0
 	for _, p := range ps.Parity {
-		if !p.Mounted {
-			return "", "The parity disk isn't mounted, so there's nothing to rebuild from. Get it back first."
+		if p.Mounted {
+			mounted++
+		} else {
+			down = append(down, parityLabel(p.Name))
 		}
+	}
+	if mounted == 0 {
+		return "", fmt.Sprintf("No parity disk is mounted, so there's nothing to rebuild it from. Get %s back first.", listAnd(down))
 	}
 	for _, o := range all {
 		if o.Snap != s.Snap && !o.healthy() {
-			return "", fmt.Sprintf("%s isn't working either (%s). Single parity can rebuild one missing disk, not two. Get %s back first (check its cable and power), then rebuild this one.", o.Pool, strings.ToLower(o.State), o.Pool)
+			down = append(down, o.Pool)
 		}
 	}
-	return "rebuild", "Its files are rebuilt from parity onto the new disk, as of the last parity sync. Anything written to it since then can't be brought back."
+	why := "Its files are rebuilt from parity onto the new disk, as of the last parity sync. Anything written to it since then can't be brought back."
+	switch {
+	case len(down)+1 > levels:
+		return "", fmt.Sprintf("%s %s down too. With %s, up to %s can be down at once and still be rebuilt, and this would make %d. Get %s back first (check cables and power), then rebuild this one.",
+			listAnd(down), isAre(len(down)), howMany(levels, "parity disk"), howMany(levels, "disk"), len(down)+1, down[0])
+	case len(down) > 0:
+		why += fmt.Sprintf(" %s %s down too, but %s can rebuild up to %s at once. Parity isn't updated at the end while %s down: the first sync after that does it.",
+			listAnd(down), isAre(len(down)), howMany(levels, "parity disk"), howMany(levels, "disk"), map[bool]string{true: "it's", false: "they're"}[len(down) == 1])
+	}
+	return "rebuild", why
+}
+
+// parityLabel names a parity level as people do: "parity 1", "parity 2".
+func parityLabel(name string) string {
+	if l := parityLevel(name); l > 0 {
+		return fmt.Sprintf("parity %d", l)
+	}
+	return name
+}
+
+func listAnd(s []string) string {
+	switch len(s) {
+	case 0:
+		return ""
+	case 1:
+		return s[0]
+	}
+	return strings.Join(s[:len(s)-1], ", ") + " and " + s[len(s)-1]
+}
+
+func isAre(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
+}
+
+// howMany says "1 parity disk", "2 parity disks".
+func howMany(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
 }
 
 var reImportPool = regexp.MustCompile(`(?m)^\s*pool:\s*(\S+)`)
@@ -471,35 +523,48 @@ func (a *Agent) candidates(ctx context.Context, disks []Disk, slots []ArraySlot)
 
 // ReplaceStep is one step of the job.
 type ReplaceStep struct {
-	Key      string     `json:"key"`
-	Title    string     `json:"title"`
-	State    string     `json:"state"` // pending, running, done, skipped, attention, failed
-	Detail   string     `json:"detail,omitempty"`
-	Started  *time.Time `json:"started,omitempty"`
-	Finished *time.Time `json:"finished,omitempty"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	State  string `json:"state"` // pending, running, done, skipped, attention, failed
+	Detail string `json:"detail,omitempty"`
+	// Checkpoint marks the point of no return: the job stops before this
+	// step until you confirm it, because once it has run Cancel can't put
+	// things back as they were.
+	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
+	Confirmed  *time.Time  `json:"confirmed,omitempty"`
+	Started    *time.Time  `json:"started,omitempty"`
+	Finished   *time.Time  `json:"finished,omitempty"`
+}
+
+// Checkpoint is what the job asks before its point of no return.
+type Checkpoint struct {
+	Title string `json:"title"` // "Release the old disk"
+	Text  string `json:"text"`  // what happens next, and why it can't be undone
+	Type  string `json:"type"`  // what to type to confirm: the slot's name
 }
 
 // ReplaceOp is a replacement from start to finish (replace.json).
 type ReplaceOp struct {
-	ID         string   `json:"id"`
-	Method     string   `json:"method"`
-	Snap       string   `json:"snap"`
-	Pool       string   `json:"pool"`
-	Path       string   `json:"path"`
-	OldDevice  string   `json:"oldDevice,omitempty"`
-	OldVdev    string   `json:"oldVdev,omitempty"`
-	OldModel   string   `json:"oldModel,omitempty"`
-	OldSerial  string   `json:"oldSerial,omitempty"`
-	OldSize    uint64   `json:"oldSize,omitempty"`
-	Used       uint64   `json:"used,omitempty"`
-	NewDevice  string   `json:"newDevice"`
-	NewModel   string   `json:"newModel"`
-	NewSerial  string   `json:"newSerial"`
-	NewSize    uint64   `json:"newSize"`
-	CreateArgs []string `json:"createArgs,omitempty"` // rebuild: zpool create options from a healthy pool
-	Template   string   `json:"template,omitempty"`
-	FixPerms   bool     `json:"fixPerms"`
-	Accepted   bool     `json:"accepted,omitempty"` // the user accepted unrecoverable files
+	ID         string    `json:"id"`
+	Method     string    `json:"method"`
+	Snap       string    `json:"snap"`
+	Pool       string    `json:"pool"`
+	Path       string    `json:"path"`
+	OldDevice  string    `json:"oldDevice,omitempty"`
+	OldVdev    string    `json:"oldVdev,omitempty"`
+	OldModel   string    `json:"oldModel,omitempty"`
+	OldSerial  string    `json:"oldSerial,omitempty"`
+	OldSize    uint64    `json:"oldSize,omitempty"`
+	Used       uint64    `json:"used,omitempty"`
+	NewDevice  string    `json:"newDevice"`
+	NewModel   string    `json:"newModel"`
+	NewSerial  string    `json:"newSerial"`
+	NewSize    uint64    `json:"newSize"`
+	CreateArgs []string  `json:"createArgs,omitempty"` // rebuild: zpool create options from a healthy pool
+	Template   string    `json:"template,omitempty"`
+	FixPerms   bool      `json:"fixPerms"`
+	Accepted   bool      `json:"accepted,omitempty"` // the user accepted unrecoverable files
+	Copying    time.Time `json:"copying,omitzero"`   // copy: when zpool attach started it
 	// Assigning a disk (assign.go): add-data, add-parity, replace-parity.
 	Level         int           `json:"level,omitempty"`      // parity level
 	ParityFile    string        `json:"parityFile,omitempty"` // /mnt/parity2/snapraid.2-parity
@@ -510,6 +575,7 @@ type ReplaceOp struct {
 	TempMount     string        `json:"tempMount,omitempty"` // the new parity disk, mounted for the copy
 	Folders       []string      `json:"folders,omitempty"`   // share folders for a new data disk
 	Verify        bool          `json:"verify,omitempty"`    // rebuild-parity: check it afterwards
+	OtherParity   int           `json:"otherParity"`         // parity jobs: the other levels working when it started
 	Backups       []string      `json:"backups,omitempty"`   // files as they were before the job changed them
 	Steps         []ReplaceStep `json:"steps"`
 	State         string        `json:"state"` // running, paused, attention, failed, done, cancelled
@@ -545,11 +611,15 @@ func (op *ReplaceOp) stepDone(key string) bool {
 func stepsFor(method, pool string, fixPerms bool) []ReplaceStep {
 	mk := func(k, t string) ReplaceStep { return ReplaceStep{Key: k, Title: t, State: "pending"} }
 	if method == "copy" {
+		// zpool attach, not replace: the old disk stays in the pool (as a
+		// mirror) until you confirm releasing it, so the copy can be
+		// dropped instead right up to that point.
 		return []ReplaceStep{
 			mk("hold", "Pause the mover and parity jobs"),
-			mk("wipe", "Prepare the new disk"),
-			mk("replace", "Start copying "+pool+" to the new disk"),
+			mk("wipe", "Erase the new disk"),
+			mk("replace", "Add the new disk to "+pool+" and start copying"),
 			mk("resilver", "Copy everything (resilver)"),
+			mk("detach", "Release the old disk"),
 			mk("expand", "Use the new disk's full size"),
 			mk("release", "Resume the mover and parity jobs"),
 		}
@@ -557,7 +627,7 @@ func stepsFor(method, pool string, fixPerms bool) []ReplaceStep {
 	s := []ReplaceStep{
 		mk("hold", "Pause the mover and parity jobs"),
 		mk("remove-old", "Remove the old "+pool+" pool"),
-		mk("wipe", "Prepare the new disk"),
+		mk("wipe", "Erase the new disk"),
 		mk("create", "Create "+pool+" on the new disk"),
 		mk("fix", "Rebuild the files from parity"),
 		mk("audit", "Check the rebuilt files"),
@@ -569,6 +639,114 @@ func stepsFor(method, pool string, fixPerms bool) []ReplaceStep {
 		s[6].State, s[6].Detail = "skipped", "Not chosen."
 	}
 	return s
+}
+
+func (op *ReplaceOp) hasStep(key string) bool {
+	return slices.ContainsFunc(op.Steps, func(s ReplaceStep) bool { return s.Key == key })
+}
+
+// addCheckpoint puts the confirmation on the job's point of no return, the
+// first step that Cancel can't undo. Adding a disk has none: Cancel takes
+// it back out (or says why it can't, once it holds files).
+func addCheckpoint(op *ReplaceOp) {
+	old := "the old disk"
+	if op.OldSerial != "" {
+		old += " (" + op.OldSerial + ")"
+	}
+	var key string
+	var cp Checkpoint
+	switch op.Method {
+	case "copy":
+		key = "detach"
+		cp = Checkpoint{Title: "Release the old disk", Text: fmt.Sprintf("The copy is finished, and ZFS checked every block it copied: %[1]s is on both disks now. "+
+			"Releasing %[2]s takes it out of %[1]s for good, and the new disk carries on alone. "+
+			"Until you confirm, both stay in, and Cancel drops the new disk instead.", op.Pool, old)}
+	case "rebuild":
+		// Before anything touches the old pool: giving up the old disk is
+		// the decision.
+		key = "remove-old"
+		cp = Checkpoint{Title: "Give up the old " + op.Pool, Text: fmt.Sprintf("Nothing on the array has changed yet. "+
+			"Next, the old %[1]s pool is taken off the server (exported, or its record removed if ZFS can't export it), the new disk is erased, "+
+			"%[1]s is created on it, and every file is rebuilt onto it from parity. From then on there's no going back to the old disk: "+
+			"once %[1]s is on the new disk, parity is the only complete copy of its files until the rebuild and the parity update finish, so Cancel is refused (Stop still pauses it). "+
+			"Files put on %[1]s after the last parity sync can't be rebuilt. "+
+			"If the old disk might still work (a loose cable, a disk that dropped out), cancel now and check it: copying a working disk is safer.", op.Pool)}
+	case "replace-parity":
+		key = "swap"
+		cp = Checkpoint{Title: "Switch " + op.Pool + " to the new disk", Text: fmt.Sprintf("The parity is copied onto the new disk. "+
+			"Next, the new disk takes %[1]s's place (its line in /etc/fstab) and %[2]s is unmounted. It keeps its copy, but the next parity sync leaves that out of date, "+
+			"so from then on Cancel leaves %[1]s on the new disk. Until you confirm, %[1]s stays on %[2]s, and Cancel keeps it there.", op.Pool, old)}
+	case "rebuild-parity":
+		key = "place"
+		meanwhile := "Until it finishes the array has no parity, so a data disk failing meanwhile would lose its files."
+		switch {
+		case op.OtherParity == 1:
+			meanwhile = "Meanwhile the other parity level keeps protecting the array."
+		case op.OtherParity > 1:
+			meanwhile = fmt.Sprintf("Meanwhile the other %d parity levels keep protecting the array.", op.OtherParity)
+		}
+		cp = Checkpoint{Title: "Put the new disk in " + op.Pool + "'s place", Text: fmt.Sprintf("The new disk is erased and formatted. "+
+			"Next, it takes %[1]s's place (its line in /etc/fstab) and the parity is rebuilt onto it from the data disks, which reads every disk. %[3]s "+
+			"From then on only finishing brings %[1]s back, so Cancel is refused (Stop still pauses it). "+
+			"If %[2]s might still work, cancel now and check it.", op.Pool, old, meanwhile)}
+	default:
+		return
+	}
+	cp.Type = op.Pool
+	for i := range op.Steps {
+		if op.Steps[i].Key == key {
+			op.Steps[i].Checkpoint = &cp
+		}
+	}
+}
+
+// CancelInfo says what Cancel would do now, or why it's refused. The agent
+// checks again when it's pressed.
+type CancelInfo struct {
+	OK   bool   `json:"ok"`
+	Text string `json:"text"`
+}
+
+func cancelInfo(op *ReplaceOp) *CancelInfo {
+	if !op.active() {
+		return nil
+	}
+	yes := func(f string, a ...any) *CancelInfo { return &CancelInfo{OK: true, Text: fmt.Sprintf(f, a...)} }
+	no := func(f string, a ...any) *CancelInfo { return &CancelInfo{Text: fmt.Sprintf(f, a...)} }
+	p := op.Pool
+	switch op.Method {
+	case "copy":
+		switch {
+		case op.stepDone("detach") || (!op.hasStep("detach") && op.stepDone("resilver")):
+			return yes("The old disk is already released, so %s stays on the new disk; Cancel just ends the job here.", p)
+		case op.stepDone("replace"):
+			return yes("The copy is stopped and the new disk taken back out. %s carries on on its old disk, as before.", p)
+		}
+		return yes("Nothing has changed on %s. The new disk is left unassigned.", p)
+	case "rebuild":
+		if op.stepDone("create") && !op.stepDone("sync") {
+			return no("Can't be cancelled now: %s is on the new disk and parity is the only complete copy of its files until this finishes. Stop pauses it.", p)
+		}
+		if op.stepDone("remove-old") {
+			return yes("%[1]s stays missing until it's replaced; parity still covers its files. Its old pool is off the server: if the old disk comes back, `zpool import %[1]s` brings it back. The new disk is left unassigned.", p)
+		}
+		return yes("Nothing has changed: %s stays missing until it's replaced, and parity still covers its files. The new disk is left unassigned.", p)
+	case "replace-parity":
+		if op.stepDone("swap") {
+			return yes("%s stays on the new disk; the next parity sync confirms it.", p)
+		}
+		return yes("%s stays on its old disk. The new disk keeps a partial copy and is unassigned.", p)
+	case "rebuild-parity":
+		if op.stepDone("place") {
+			return no("Can't be cancelled now: the new disk has taken %s's place, and only finishing the rebuild brings it back. Stop pauses it.", p)
+		}
+		return yes("Nothing has changed on the array; %s is still down. The new disk is unassigned.", p)
+	case "add-data":
+		return yes("It's taken back out of the shares and SnapRAID and its pool is destroyed, as long as no files have been written to it yet. Otherwise this is refused.")
+	case "add-parity":
+		return yes("It's taken back out of SnapRAID and /etc/fstab. The disk keeps an empty filesystem and is unassigned.")
+	}
+	return yes("Nothing more is done.")
 }
 
 var replaceMu sync.Mutex
@@ -652,6 +830,7 @@ type ReplaceView struct {
 	Running      *Job        `json:"running,omitempty"`
 	LastJob      *Job        `json:"lastJob,omitempty"` // the latest replacement job (for its log)
 	Owner        string      `json:"owner"`             // who owns the shares' files, for people
+	Cancel       *CancelInfo `json:"cancel,omitempty"`  // what Cancel would do now
 }
 
 func (a *Agent) replaceView(ctx context.Context) ReplaceView {
@@ -659,6 +838,7 @@ func (a *Agent) replaceView(ctx context.Context) ReplaceView {
 	disks := a.disks.snapshot()
 	ps := a.parityStatus(ctx)
 	v := ReplaceView{Op: a.opNow(), ParitySynced: ps.Synced, LastSync: ps.LastSync, Busy: a.jobs.lockHolder(), Hold: a.hold(), Owner: a.layout().ownerName()}
+	v.Cancel = cancelInfo(v.Op)
 	v.Slots = a.slots(ctx, pools, disks, ps, true)
 	v.Candidates = a.candidates(ctx, disks, v.Slots)
 	for _, d := range disks {
@@ -681,7 +861,7 @@ func (a *Agent) replaceView(ctx context.Context) ReplaceView {
 }
 
 type replaceReq struct {
-	Action   string `json:"action"` // start, continue, accept, cancel, dismiss
+	Action   string `json:"action"` // start, continue, confirm, accept, cancel, dismiss
 	Method   string `json:"method"`
 	Snap     string `json:"snap"`
 	Device   string `json:"device"`
@@ -689,8 +869,35 @@ type replaceReq struct {
 	FixPerms bool   `json:"fixPerms"`
 }
 
+// ReplacePlan is a job as it would run, for the page to show before it
+// starts: its steps, and the checkpoint at its point of no return.
+type ReplacePlan struct {
+	Op    *ReplaceOp `json:"op,omitempty"`
+	Error string     `json:"error,omitempty"` // why it can't start
+}
+
 func (a *Agent) getReplace(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, a.replaceView(r.Context()))
+	q := r.URL.Query()
+	method := q.Get("plan")
+	if method == "" {
+		writeJSON(w, 200, a.replaceView(r.Context()))
+		return
+	}
+	// The same code that starts the job builds it, so what's shown is
+	// what runs.
+	var op *ReplaceOp
+	var err error
+	switch method {
+	case "copy", "rebuild":
+		op, err = a.replaceOpFor(r.Context(), replaceReq{Method: method, Snap: q.Get("snap"), Device: q.Get("device"), FixPerms: q.Get("fixPerms") == "true"})
+	default:
+		op, err = a.assignOpFor(r.Context(), assignReq{Action: method, Device: q.Get("device"), Parity: q.Get("parity"), Folders: q.Get("folders") == "true", Verify: q.Get("verify") == "true"})
+	}
+	if err != nil {
+		writeJSON(w, 200, ReplacePlan{Error: err.Error()})
+		return
+	}
+	writeJSON(w, 200, ReplacePlan{Op: op})
 }
 
 func (a *Agent) postReplace(w http.ResponseWriter, r *http.Request) {
@@ -706,6 +913,8 @@ func (a *Agent) postReplace(w http.ResponseWriter, r *http.Request) {
 		err = a.replaceStart(ctx, req)
 	case "continue", "accept":
 		err = a.replaceContinue(ctx, req.Action == "accept", req.Confirm)
+	case "confirm":
+		err = a.replaceConfirm(ctx, req.Confirm)
 	case "cancel":
 		err = a.replaceCancel(ctx)
 	case "dismiss":
@@ -736,11 +945,26 @@ func (a *Agent) notBusy(ctx context.Context) error {
 }
 
 func (a *Agent) replaceStart(ctx context.Context, req replaceReq) error {
-	if op := a.opNow(); op.active() {
-		return refuse("%s is in progress. One disk job at a time: finish or cancel that first.", opTitle(op))
-	}
 	if err := a.notBusy(ctx); err != nil {
 		return err
+	}
+	op, err := a.replaceOpFor(ctx, req)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.Confirm) != op.NewSerial {
+		return refuse("Type the new disk's serial number (%s) to confirm.", op.NewSerial)
+	}
+	a.saveOp(op)
+	a.notifyHost(notify.Warning, opTitle(op), startMessage(op))
+	return a.runReplaceJob()
+}
+
+// replaceOpFor builds the replacement a request asks for, steps and
+// checkpoint included, or says why it can't start.
+func (a *Agent) replaceOpFor(ctx context.Context, req replaceReq) (*ReplaceOp, error) {
+	if op := a.opNow(); op.active() {
+		return nil, refuse("%s is in progress. One disk job at a time: finish or cancel that first.", opTitle(op))
 	}
 	v := a.replaceView(ctx)
 	var slot *ArraySlot
@@ -750,13 +974,13 @@ func (a *Agent) replaceStart(ctx context.Context, req replaceReq) error {
 		}
 	}
 	if slot == nil {
-		return refuse("There's no data disk %q in snapraid.conf.", req.Snap)
+		return nil, refuse("There's no data disk %q in snapraid.conf.", req.Snap)
 	}
 	if slot.Method == "" {
-		return refuse("%s", slot.Why)
+		return nil, refuse("%s", slot.Why)
 	}
 	if req.Method != slot.Method {
-		return refuse("%s can't be replaced that way right now (the page was out of date). Reload and try again.", slot.Pool)
+		return nil, refuse("%s can't be replaced that way right now (the page was out of date). Reload and try again.", slot.Pool)
 	}
 	var c *Candidate
 	for i := range v.Candidates {
@@ -765,25 +989,22 @@ func (a *Agent) replaceStart(ctx context.Context, req replaceReq) error {
 		}
 	}
 	if c == nil {
-		return refuse("That disk isn't available any more. Reload the page.")
+		return nil, refuse("That disk isn't available any more. Reload the page.")
 	}
 	if c.Blocked != "" {
-		return refuse("%s", c.Blocked)
-	}
-	if strings.TrimSpace(req.Confirm) != c.Serial {
-		return refuse("Type the new disk's serial number (%s) to confirm.", c.Serial)
+		return nil, refuse("%s", c.Blocked)
 	}
 	switch slot.Method {
 	case "copy":
 		if c.Size < slot.Size {
-			return refuse("The new disk (%s) is smaller than %s (%s). ZFS can only copy onto a disk at least as big.", human(c.Size), slot.Pool, human(slot.Size))
+			return nil, refuse("The new disk (%s) is smaller than %s (%s). ZFS can only copy onto a disk at least as big.", human(c.Size), slot.Pool, human(slot.Size))
 		}
 		if slot.Vdev == "" {
-			return refuse("Couldn't work out which device %s uses. Check `zpool status -P %s`.", slot.Pool, slot.Pool)
+			return nil, refuse("Couldn't work out which device %s uses. Check `zpool status -P %s`.", slot.Pool, slot.Pool)
 		}
 	case "rebuild":
 		if slot.Used > 0 && float64(c.Size)*0.95 < float64(slot.Used) {
-			return refuse("The new disk (%s) is too small for the %s that was on %s.", human(c.Size), human(slot.Used), slot.Pool)
+			return nil, refuse("The new disk (%s) is too small for the %s that was on %s.", human(c.Size), human(slot.Used), slot.Pool)
 		}
 	}
 	op := &ReplaceOp{
@@ -801,18 +1022,17 @@ func (a *Agent) replaceStart(ctx context.Context, req replaceReq) error {
 			}
 		}
 		if tmpl == "" {
-			return refuse("There's no healthy pool to copy the settings from.")
+			return nil, refuse("There's no healthy pool to copy the settings from.")
 		}
 		args, err := a.templateArgs(ctx, tmpl)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		op.Template, op.CreateArgs = tmpl, args
 	}
 	op.Steps = stepsFor(op.Method, op.Pool, op.FixPerms)
-	a.saveOp(op)
-	a.notifyHost(notify.Warning, opTitle(op), startMessage(op))
-	return a.runReplaceJob()
+	addCheckpoint(op)
+	return op, nil
 }
 
 // templateArgs copies a healthy pool's settings for zpool create.
@@ -871,6 +1091,9 @@ func (a *Agent) replaceContinue(ctx context.Context, accept bool, confirm string
 	if a.jobs.runningAction() == "disk-replace" {
 		return refuse("It's already running.")
 	}
+	if op.State == "confirm" {
+		return refuse("The next step waits for you to confirm it (or cancel).")
+	}
 	if err := a.notBusy(ctx); err != nil {
 		return err
 	}
@@ -906,6 +1129,33 @@ func (a *Agent) replaceContinue(ctx context.Context, accept bool, confirm string
 	return a.runReplaceJob()
 }
 
+// replaceConfirm passes the checkpoint the job is waiting at, when typed
+// is the slot's name, and carries on.
+func (a *Agent) replaceConfirm(ctx context.Context, typed string) error {
+	op := a.opNow()
+	if !op.active() || op.State != "confirm" {
+		return refuse("There's nothing waiting for a confirmation.")
+	}
+	if a.jobs.runningAction() == "disk-replace" {
+		return refuse("It's already running.")
+	}
+	i := op.current()
+	if i >= len(op.Steps) || op.Steps[i].Checkpoint == nil {
+		return refuse("There's nothing waiting for a confirmation.")
+	}
+	if want := op.Steps[i].Checkpoint.Type; strings.TrimSpace(typed) != want {
+		return refuse("Type %s to confirm.", want)
+	}
+	if err := a.notBusy(ctx); err != nil {
+		return err
+	}
+	now := time.Now()
+	op.Steps[i].Confirmed = &now
+	op.State, op.Message = "running", ""
+	a.saveOp(op)
+	return a.runReplaceJob()
+}
+
 func (a *Agent) replaceCancel(ctx context.Context) error {
 	op := a.opNow()
 	if !op.active() {
@@ -917,8 +1167,15 @@ func (a *Agent) replaceCancel(ctx context.Context) error {
 	if op.Method == "rebuild" && op.stepDone("create") && !op.stepDone("sync") {
 		return refuse("A rebuild can't be cancelled once the new disk is in place: until it finishes, parity is the only complete copy of %s's files. Continue it instead (Stop pauses it at any time).", op.Pool)
 	}
-	if op.Method == "copy" && op.stepDone("replace") && !op.stepDone("resilver") {
-		// Abort the copy: detach the new disk; the old one carries on as before.
+	// The copy can be dropped until the old disk is released (a job from
+	// before checkpoints used zpool replace, which released it as the copy
+	// finished).
+	dropCopy := op.Method == "copy" && op.stepDone("replace") && !op.stepDone("resilver")
+	if op.hasStep("detach") {
+		dropCopy = op.Method == "copy" && op.stepDone("replace") && !op.stepDone("detach")
+	}
+	if dropCopy {
+		// Detach the new disk; the old one carries on as before.
 		if out, err := a.cmd(ctx, 2*time.Minute, "zpool", "detach", op.Pool, op.NewDevice); err != nil {
 			return refuse("Couldn't stop the copy: %s", strings.TrimSpace(out))
 		}
@@ -933,6 +1190,9 @@ func (a *Agent) replaceCancel(ctx context.Context) error {
 	op.Message = "Cancelled."
 	if op.Method == "rebuild" && op.stepDone("remove-old") {
 		op.Message = fmt.Sprintf("Cancelled. %s is still missing; parity still covers its files.", op.Pool)
+	}
+	if dropCopy {
+		op.Message = fmt.Sprintf("Cancelled. The copy is stopped and the new disk taken back out; %s carries on on its old disk.", op.Pool)
 	}
 	if undone != "" {
 		op.Message = "Cancelled. " + undone
@@ -988,6 +1248,11 @@ type errAttention struct{ msg string }
 
 func (e errAttention) Error() string { return e.msg }
 
+// errSkipped leaves a step out, saying why, and the job carries on.
+type errSkipped struct{ msg string }
+
+func (e errSkipped) Error() string { return e.msg }
+
 var errStopped = errors.New("stopped")
 
 func (a *Agent) runReplace(ctx context.Context, log func(string)) error {
@@ -1003,6 +1268,20 @@ func (a *Agent) runReplace(ctx context.Context, log func(string)) error {
 			break
 		}
 		st := &op.Steps[i]
+		if st.Checkpoint != nil && st.Confirmed == nil {
+			// The point of no return: wait for you. The mover and parity
+			// jobs stay paused meanwhile.
+			op.State, op.Message = "confirm", st.Checkpoint.Title+": waiting for you to confirm."
+			a.saveOp(op)
+			log("Waiting for you to confirm: " + st.Checkpoint.Title + ".")
+			a.jobs.setProgress(func(j *Job) { j.Detail = "Waiting for you to confirm: " + st.Checkpoint.Title + "." })
+			// Straight after the start you're on the page anyway; after a
+			// long copy you probably aren't.
+			if time.Since(op.Started) > 5*time.Minute {
+				a.notifyHost(notify.Warning, opTitle(op)+": waiting for you", st.Checkpoint.Title+" is next, and can't be undone. Confirm it (or cancel) on the Replace disk page; the mover and parity jobs stay paused until then.")
+			}
+			return nil
+		}
 		now := time.Now()
 		st.State, st.Started, st.Finished, st.Detail = "running", &now, nil, ""
 		a.saveOp(op)
@@ -1011,12 +1290,16 @@ func (a *Agent) runReplace(ctx context.Context, log func(string)) error {
 		end := time.Now()
 		st.Finished = &end
 		var att errAttention
+		var skip errSkipped
 		switch {
 		case err == nil:
 			st.State, st.Detail = "done", detail
 			if detail != "" {
 				log("  " + detail)
 			}
+		case errors.As(err, &skip):
+			st.State, st.Detail = "skipped", skip.msg
+			log("  " + skip.msg)
 		case errors.Is(err, errStopped) || a.jobs.stopWanted():
 			st.State, st.Finished, st.Detail = "pending", nil, ""
 			op.State, op.Message = "paused", "Stopped. Press Continue to carry on from here."
@@ -1048,6 +1331,11 @@ func (a *Agent) runReplace(ctx context.Context, log func(string)) error {
 	now := time.Now()
 	op.State, op.Finished = "done", &now
 	title, msg := doneMessage(op, now.Sub(op.Started))
+	for _, s := range op.Steps {
+		if s.Key == "sync" && s.State == "skipped" && s.Detail != "" {
+			msg += " " + s.Detail
+		}
+	}
 	op.Message = msg
 	a.saveOp(op)
 	a.notifyHost(notify.Success, title, op.Message+" The mover and parity jobs are back on.")
@@ -1111,6 +1399,8 @@ func (a *Agent) replaceStep(ctx context.Context, op *ReplaceOp, key string, log 
 		return a.stepZpoolReplace(ctx, op, log)
 	case "resilver":
 		return a.stepResilver(ctx, op, log)
+	case "detach":
+		return a.stepDetachOld(ctx, op, log)
 	case "expand":
 		if out, err := a.cmd(ctx, time.Minute, "zpool", "online", "-e", op.Pool, op.NewDevice); err != nil {
 			return "", fmt.Errorf("zpool online -e: %s", strings.TrimSpace(out))
@@ -1341,11 +1631,25 @@ func diffCount(text, kind string) int {
 }
 
 func (a *Agent) stepSync(ctx context.Context, op *ReplaceOp, log func(string)) (string, error) {
+	// Never from an incomplete array: a sync would record a missing data
+	// disk's files as deleted (SnapRAID refuses anyway while a parity disk
+	// is missing). With more than one parity disk, a job can finish while
+	// another disk is still down, so this is left to the next sync.
 	ps := a.parityStatus(ctx)
+	var down []string
 	for _, s := range a.slots(ctx, a.pools(ctx), a.disks.snapshot(), ps, false) {
 		if !s.healthy() {
-			return "", fmt.Errorf("%s isn't healthy (%s), so parity is left alone", s.Pool, strings.ToLower(s.State))
+			down = append(down, s.Pool)
 		}
+	}
+	for _, p := range ps.Parity {
+		if !p.Mounted {
+			down = append(down, parityLabel(p.Name))
+		}
+	}
+	if len(down) > 0 {
+		return "", errSkipped{fmt.Sprintf("Parity isn't updated yet: %s %s still down, and a sync now would record what's missing as deleted. The first sync once %s back does it (the nightly one waits for that too).",
+			listAnd(down), isAre(len(down)), map[bool]string{true: "it's", false: "they're"}[len(down) == 1])}
 	}
 	if !op.Accepted {
 		out := a.snapLog("diff")
@@ -1413,30 +1717,93 @@ func (a *Agent) stepZpoolReplace(ctx context.Context, op *ReplaceOp, log func(st
 		}
 	}
 	_, _ = a.cmd(ctx, 10*time.Second, "zpool", "set", "autoexpand=on", op.Pool)
-	args := []string{"replace", "-o", "ashift=" + ashift, op.Pool, op.OldVdev, op.NewDevice}
+	// attach mirrors the old disk onto the new one and keeps both until
+	// "detach"; a job from before checkpoints (no detach step) used
+	// replace, which releases the old disk by itself when the copy ends.
+	verb := "attach"
+	if !op.hasStep("detach") {
+		verb = "replace"
+	}
+	args := []string{verb, "-o", "ashift=" + ashift, op.Pool, op.OldVdev, op.NewDevice}
 	log("  zpool " + strings.Join(args, " "))
 	if out, err := a.cmd(ctx, 2*time.Minute, "zpool", args...); err != nil {
-		return "", fmt.Errorf("zpool replace: %s", strings.TrimSpace(out))
+		return "", fmt.Errorf("zpool %s: %s", verb, strings.TrimSpace(out))
 	}
+	op.Copying = time.Now()
 	return "ZFS is copying " + op.Pool + " to the new disk.", nil
+}
+
+// oldStillIn says whether the old disk is still part of the pool.
+func (a *Agent) oldStillIn(p *Pool, op *ReplaceOp) bool {
+	oldName := a.devName(rePart.ReplaceAllString(op.OldVdev, ""))
+	for _, d := range p.Devices {
+		if d == op.OldVdev || (oldName != "" && a.devName(rePart.ReplaceAllString(d, "")) == oldName) {
+			return true
+		}
+	}
+	return false
+}
+
+var reScanEnd = regexp.MustCompile(`resilvered .* with (\d+) errors on (.+)$`)
+
+// resilverEnded says whether the pool's last resilver finished after t,
+// with how many errors. A resilver from before the copy started doesn't
+// count.
+func resilverEnded(scan string, t time.Time) (bool, int) {
+	m := reScanEnd.FindStringSubmatch(scan)
+	if m == nil {
+		return false, 0
+	}
+	var when time.Time
+	var err error
+	for _, layout := range []string{time.ANSIC, "Mon Jan 2 15:04:05 2006"} {
+		if when, err = time.ParseInLocation(layout, strings.TrimSpace(m[2]), time.Local); err == nil {
+			break
+		}
+	}
+	if err != nil || (!t.IsZero() && when.Before(t.Add(-time.Minute))) {
+		return false, 0
+	}
+	return true, atoi(m[1])
+}
+
+// stepDetachOld releases the old disk from the pool once the copy is
+// complete: the point of no return of a copy, after you confirm it.
+func (a *Agent) stepDetachOld(ctx context.Context, op *ReplaceOp, log func(string)) (string, error) {
+	p, err := a.poolByName(ctx, op.Pool)
+	if err != nil {
+		return "", fmt.Errorf("%s isn't imported", op.Pool)
+	}
+	if !a.oldStillIn(p, op) {
+		return "Already released.", nil
+	}
+	if p.ScanState == "resilvering" {
+		return "", fmt.Errorf("ZFS is still copying %s; wait for it to finish", op.Pool)
+	}
+	name, err := a.newDisk(op)
+	if err != nil {
+		return "", err
+	}
+	if !a.inPool(ctx, op.Pool, name) {
+		return "", fmt.Errorf("the new disk isn't part of %s, so the old one stays", op.Pool)
+	}
+	log("  zpool detach " + op.Pool + " " + op.OldVdev)
+	if out, err := a.cmd(ctx, time.Minute, "zpool", "detach", op.Pool, op.OldVdev); err != nil {
+		return "", fmt.Errorf("zpool detach: %s", strings.TrimSpace(out))
+	}
+	return fmt.Sprintf("The old disk (%s) is out of %s and can be removed.", op.OldSerial, op.Pool), nil
 }
 
 var reHMS = regexp.MustCompile(`^(?:(\d+) days )?(\d+):(\d+):(\d+)$`)
 
 func (a *Agent) stepResilver(ctx context.Context, op *ReplaceOp, log func(string)) (string, error) {
-	oldName := a.devName(rePart.ReplaceAllString(op.OldVdev, ""))
 	lastLog, started := time.Time{}, time.Now()
 	for {
 		p, err := a.poolByName(ctx, op.Pool)
 		if err != nil {
 			return "", fmt.Errorf("%s disappeared", op.Pool)
 		}
-		oldStill := false
-		for _, d := range p.Devices {
-			if d == op.OldVdev || (oldName != "" && a.devName(rePart.ReplaceAllString(d, "")) == oldName) {
-				oldStill = true
-			}
-		}
+		oldStill := a.oldStillIn(p, op)
 		if p.ScanState == "resilvering" {
 			a.jobs.setProgress(func(j *Job) {
 				j.Progress = p.ScanPercent
@@ -1465,10 +1832,24 @@ func (a *Agent) stepResilver(ctx context.Context, op *ReplaceOp, log func(string
 				return "", errAttention{fmt.Sprintf("The copy finished, but ZFS reports: %s %s. `sudo zpool status -v %s` lists any damaged files; restore each one from parity with `sudo snapraid fix -f <file>`, then accept.", p.Health, p.Errors, op.Pool)}
 			}
 			return "Copied. The old disk has been released and can be removed.", nil
-		} else if low := strings.ToLower(p.Scan); strings.Contains(low, "resilvered") {
-			// Finished, but the old disk is still attached: ZFS keeps it when
-			// the copy found errors.
-			return "", errAttention{fmt.Sprintf("The copy finished, but ZFS kept the old disk attached, which means it found errors (%s). Check `sudo zpool status -v %s`; once it's clean, `sudo zpool detach %s %s` releases the old disk. Then press Try again.", p.Errors, op.Pool, op.Pool, op.OldVdev)}
+		} else if done, errs := resilverEnded(p.Scan, op.Copying); done {
+			a.jobs.setProgress(func(j *Job) { j.Progress, j.ETA, j.ETASecs, j.Done, j.Total = nil, "", nil, nil, nil })
+			if !op.hasStep("detach") {
+				// zpool replace keeps the old disk attached only when the
+				// copy found errors.
+				return "", errAttention{fmt.Sprintf("The copy finished, but ZFS kept the old disk attached, which means it found errors (%s). Check `sudo zpool status -v %s`; once it's clean, `sudo zpool detach %s %s` releases the old disk. Then press Try again.", p.Errors, op.Pool, op.Pool, op.OldVdev)}
+			}
+			// zpool attach keeps both disks until the next step releases
+			// the old one.
+			dataErrs := p.Errors != "" && !strings.Contains(p.Errors, "No known data errors")
+			if errs > 0 || p.Health != "ONLINE" || dataErrs {
+				what := fmt.Sprintf("%s, %d errors", p.Health, errs)
+				if dataErrs {
+					what += "; " + p.Errors
+				}
+				return "", errAttention{fmt.Sprintf("The copy finished, but ZFS reports problems (%s). `sudo zpool status -v %s` lists any damaged files: restore each one from parity with `sudo snapraid fix -f <file>`, then `sudo zpool clear %s` and press Try again. Or Cancel: the new disk is taken back out and %s carries on on its old disk.", what, op.Pool, op.Pool, op.Pool)}
+			}
+			return fmt.Sprintf("Copied, and every block checked: %s is on both disks now.", op.Pool), nil
 		} else if waited := time.Since(started); waited > 15*time.Minute {
 			return "", fmt.Errorf("the copy never started (zpool status: %s)", p.Scan)
 		}

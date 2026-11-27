@@ -196,9 +196,9 @@
       <div class="note {w.level}"><Icon name="alert" size={16} /> {w.text}</div>
     {/each}
     {#if st.replace}
-      <a class="note {st.replace.state === 'running' ? 'info' : st.replace.state === 'done' ? 'success' : 'error'} replink" href="/storage/replace">
+      <a class="note {st.replace.state === 'running' ? 'info' : st.replace.state === 'done' ? 'success' : st.replace.state === 'confirm' ? 'warning' : 'error'} replink" href="/storage/replace">
         <Icon name={st.replace.state === 'running' ? 'loader' : 'alert'} size={16} class={st.replace.state === 'running' ? 'spin' : ''} />
-        <span><strong>{jobVerb(st.replace)} {st.replace.pool}</strong> · {st.replace.state === 'running' ? st.replace.step : st.replace.state === 'attention' ? 'needs your decision' : st.replace.state === 'paused' ? 'paused' : st.replace.state}. Open</span>
+        <span><strong>{jobVerb(st.replace)} {st.replace.pool}</strong> · {st.replace.state === 'running' ? st.replace.step : st.replace.state === 'confirm' ? `waiting for you to confirm: ${st.replace.step}` : st.replace.state === 'attention' ? 'needs your decision' : st.replace.state === 'paused' ? 'paused' : st.replace.state}. Open</span>
       </a>
     {/if}
     {#if flattenLeft > 0}

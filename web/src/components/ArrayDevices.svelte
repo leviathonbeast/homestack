@@ -23,7 +23,6 @@
   let dlg = $state(null); // { action, slot, parity, device }
   let typed = $state('');
   let folders = $state(true);
-  let verify = $state(false);
 
   async function load() {
     try {
@@ -97,11 +96,10 @@
     return h < 1 ? 'under an hour' : h < 36 ? `about ${Math.round(h)} hours` : `about ${Math.round(h / 24)} days`;
   }
 
-  function open(action, slot, parity) {
-    dlg = { action, slot, parity, device: '' };
+  function open(action, slot) {
+    dlg = { action, slot, device: '' };
     typed = '';
     folders = true;
-    verify = false;
   }
   function pick(action, slot, e) {
     const device = e.target.value;
@@ -111,14 +109,13 @@
     dlg.device = device;
   }
   const cand = $derived(v?.candidates.find((c) => c.device === dlg?.device));
-  const why = $derived(!cand || !dlg ? '' : dlg.action === 'add-data' ? cand.notData : dlg.action === 'add-parity' ? cand.notParity : cand.notSwap?.[dlg.parity?.name] || '');
-  const swapping = $derived(dlg?.action === 'replace-parity' || dlg?.action === 'rebuild-parity');
+  const why = $derived(!cand || !dlg ? '' : dlg.action === 'add-data' ? cand.notData : cand.notParity);
   const optLabel = (c, reason) => `${c.name} · ${c.model || 'Disk'} · ${c.serial} · ${bytes(c.size, 1)}${c.contents && c.contents !== 'Empty' ? ` · ${c.contents}` : ''}${reason ? ' (not suitable)' : ''}`;
 
   async function start() {
     busy = true;
     try {
-      await api.post('/host/array', { action: dlg.action, device: dlg.device, confirm: typed.trim(), parity: dlg.parity?.name, folders, verify });
+      await api.post('/host/array', { action: dlg.action, device: dlg.device, confirm: typed.trim(), folders });
       toast('Started. Progress is on the next page, and in your notifications.', 'success', 5000);
       dlg = null;
       navigate('/storage/replace');
@@ -178,7 +175,7 @@
         <tbody>
           {#each v.parity as p (p.name)}
             {@const urgent = !p.mounted || p.failing}
-            {@const replace = { label: 'Replace', icon: 'swap', disabled: !!blocked || !!v.parityBlocked, hint: v.parityBlocked || (p.mounted ? 'Move parity to a new (bigger) disk' : 'Rebuild it onto a new disk from the data disks'), onclick: () => open(p.mounted ? 'replace-parity' : 'rebuild-parity', null, p) }}
+            {@const replace = { label: 'Replace', icon: 'swap', disabled: !!blocked || !!v.parityBlocked, hint: v.parityBlocked || (p.mounted ? 'Move parity to a new (bigger) disk' : 'Rebuild it onto a new disk from the data disks'), onclick: () => navigate(`/storage/replace?parity=${encodeURIComponent(p.name)}`) }}
             <tr>
               <td class="slot hide-sm">{p.label}</td>
               <td>{@render diskCell(p.devName, p.model, p.serial, p.mounted ? 'Unknown disk' : 'Disk not found', p.label)}</td>
@@ -284,22 +281,8 @@
 </section>
 
 {#if dlg}
-  {@const p = dlg.parity}
-  <Modal title={dlg.action === 'add-data' ? `Add a disk as ${dlg.slot.label}` : dlg.action === 'add-parity' ? `Add a disk as ${dlg.slot.label}` : dlg.action === 'rebuild-parity' ? `Replace ${p.label}'s disk` : `Move ${p.label} to a new disk`} width={600} onclose={() => (dlg = null)}>
+  <Modal title={`Add a disk as ${dlg.slot.label}`} width={600} onclose={() => (dlg = null)}>
     <div class="stack-v">
-      {#if dlg.action === 'rebuild-parity'}
-        <div class="note amber"><Icon name="alert" size={15} /> <span>{p.label} isn't working, so its parity can't be copied: it's rebuilt from the data disks onto the new one. {v.parity.length === 1 ? 'Until that finishes the array has no parity, so a data disk failing meanwhile would lose its files.' : 'Until that finishes the array has one parity level fewer.'} Every data disk is healthy right now.</span></div>
-      {/if}
-      {#if swapping}
-        <label class="field">
-          <span>The new disk</span>
-          <select bind:value={dlg.device}>
-            <option value="">Pick a spare disk…</option>
-            {#each v.candidates as c (c.device || c.name)}<option value={c.device}>{optLabel(c, c.notSwap?.[p.name])}</option>{/each}
-          </select>
-        </label>
-      {/if}
-
       {#if cand}
         <div class="disk">
           <Icon name="disk" size={18} />
@@ -322,36 +305,22 @@
                 </li>
                 <li>It's added to SnapRAID as <code>{dlg.slot.name}</code> and to your shares (<code>{v.shares || '/mnt/user'}</code>), now and after a restart.</li>
                 <li>Parity is updated. That's quick: the new disk is empty.</li>
-              {:else if dlg.action === 'add-parity'}
+              {:else}
                 <li>The disk is erased, partitioned and formatted like {v.parity[0]?.label || 'the first parity disk'}, and mounted at <code>{dlg.slot.path}</code> (and in <code>/etc/fstab</code>).</li>
                 <li>It's added to SnapRAID as <code>{dlg.slot.name}</code>.</li>
                 <li>The new parity is built from every disk: {hours(fullest, 150e6)}. Your current parity keeps protecting the array meanwhile.</li>
                 <li>Then up to {dlg.slot.level} disks can fail at once without losing data.</li>
-              {:else if dlg.action === 'rebuild-parity'}
-                <li>The disk is erased, partitioned and formatted {p.fsType}, like {p.label}'s was.</li>
-                <li>It takes the old disk's place at <code>{p.mount}</code> (its line in <code>/etc/fstab</code>).</li>
-                <li>{p.label} is rebuilt from the data disks (<code>snapraid -d {p.name} fix</code>, as SnapRAID's manual says): {hours(fullest, 150e6)}. If it's stopped or the server restarts, it carries on.</li>
-                <li>
-                  <label class="check"><input type="checkbox" bind:checked={verify} /> Then check the rebuilt parity</label>
-                  <div class="dim small">Reads every disk again ({hours(fullest, 150e6)}), with the mover still paused. SnapRAID calls it optional; the scheduled parity check looks again anyway.</div>
-                </li>
-                <li>A parity sync, and the array is protected again.</li>
-              {:else}
-                <li>The disk is erased, partitioned and formatted {p.fsType}, like {p.label}'s.</li>
-                <li>{p.label}'s files ({bytes(p.used, 1)}) are copied onto it: {hours(p.used, 180e6)}. If it's stopped or the server restarts, it carries on where it was.</li>
-                <li>It takes the old disk's place at <code>{p.mount}</code> (and in <code>/etc/fstab</code>), and a parity sync confirms it.</li>
-                <li>The old disk ({p.serial}) is then unassigned and keeps a copy of the parity until you reuse it.</li>
               {/if}
             </ol>
           </div>
-          <p class="dim small">The array stays up. The mover and the parity jobs wait until it's finished. <code>/etc/fstab</code> and <code>snapraid.conf</code> are backed up first and only changed by versions that check out. {dlg.action === 'rebuild-parity' ? 'Cancel is possible until the new disk takes over; after that only finishing brings parity back.' : `Cancel undoes it${dlg.action === 'add-data' ? ', as long as no files have been written to the new disk yet' : dlg.action === 'replace-parity' ? ' until the new disk takes over' : ''}.`}</p>
+          <p class="dim small">The array stays up. The mover and the parity jobs wait until it's finished. <code>/etc/fstab</code> and <code>snapraid.conf</code> are backed up first and only changed by versions that check out. Cancel undoes it{dlg.action === 'add-data' ? ', as long as no files have been written to the new disk yet' : ''}.</p>
 
           <label class="field">
             <span>Type the disk's serial number to confirm: <code>{cand.serial}</code></span>
             <input class="mono" bind:value={typed} autocapitalize="off" spellcheck="false" autocomplete="off" placeholder={cand.serial} />
           </label>
         {/if}
-      {:else if !swapping}
+      {:else}
         <p class="dim small">That disk isn't available any more.</p>
       {/if}
     </div>
@@ -359,7 +328,7 @@
       <button class="ghost" onclick={() => (dlg = null)}>Cancel</button>
       <button class="primary" onclick={start} disabled={busy || !cand || !!why || typed.trim() !== cand.serial}>
         {#if busy}<Icon name="loader" size={14} class="spin" />{/if}
-        {dlg.action === 'replace-parity' ? 'Move parity' : dlg.action === 'rebuild-parity' ? 'Rebuild parity' : dlg.action === 'add-parity' ? 'Add parity disk' : 'Add the disk'}
+        {dlg.action === 'add-parity' ? 'Add parity disk' : 'Add the disk'}
       </button>
     {/snippet}
   </Modal>

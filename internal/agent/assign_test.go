@@ -201,29 +201,26 @@ func TestAssignBlocked(t *testing.T) {
 func TestParityCheck(t *testing.T) {
 	up := ParitySlot{Name: "parity", Label: "Parity 1", Mounted: true, FSType: "ext4", UUID: "u1"}
 	down := ParitySlot{Name: "2-parity", Label: "Parity 2", FSType: "xfs", Source: "UUID=u2"}
-	all := []ParitySlot{up, down}
 	cases := []struct {
 		action string
 		s      ParitySlot
-		all    []ParitySlot
 		want   string // "" = allowed
 	}{
-		{"replace-parity", up, []ParitySlot{up}, ""},
-		{"rebuild-parity", down, []ParitySlot{down}, ""},
-		{"replace-parity", down, []ParitySlot{down}, "has to be rebuilt instead"},
-		{"rebuild-parity", up, []ParitySlot{up}, "mounted again"},
-		{"replace-parity", up, all, "Parity 2 isn't mounted either"}, // one at a time
-		{"rebuild-parity", ParitySlot{Name: "parity", Label: "Parity 1", FSType: "ext4"}, nil, "no line for"},
-		{"rebuild-parity", ParitySlot{Name: "parity", Label: "Parity 1", FSType: "btrfs", Source: "UUID=x"}, nil, "only sets up ext4 or XFS"},
-		{"replace-parity", ParitySlot{Name: "parity", Label: "Parity 1", Mounted: true, FSType: "ext4"}, nil, "no UUID"},
+		{"replace-parity", up, ""},
+		{"rebuild-parity", down, ""},
+		{"replace-parity", down, "has to be rebuilt instead"},
+		{"rebuild-parity", up, "mounted again"},
+		{"rebuild-parity", ParitySlot{Name: "parity", Label: "Parity 1", FSType: "ext4"}, "no line for"},
+		{"rebuild-parity", ParitySlot{Name: "parity", Label: "Parity 1", FSType: "btrfs", Source: "UUID=x"}, "only sets up ext4 or XFS"},
+		{"replace-parity", ParitySlot{Name: "parity", Label: "Parity 1", Mounted: true, FSType: "ext4"}, "no UUID"},
 	}
 	for _, c := range cases {
-		err := parityCheck(c.action, &c.s, c.all)
+		err := parityCheck(c.action, &c.s)
 		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s %s: %v, want %q", c.action, c.s.Label, err, c.want)
 		}
 	}
-	if err := parityCheck("rebuild-parity", nil, nil); err == nil {
+	if err := parityCheck("rebuild-parity", nil); err == nil {
 		t.Error("no slot accepted")
 	}
 }
