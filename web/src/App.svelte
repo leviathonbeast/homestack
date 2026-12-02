@@ -24,6 +24,8 @@
   import VMs from './pages/VMs.svelte';
   import Storage from './pages/Storage.svelte';
   import ReplaceDisk from './pages/ReplaceDisk.svelte';
+  import Differences from './pages/Differences.svelte';
+  import Recovery from './pages/Recovery.svelte';
   import DiskDetail from './pages/DiskDetail.svelte';
   import Fans from './pages/Fans.svelte';
   import Ups from './pages/Ups.svelte';
@@ -47,6 +49,8 @@
     ['/networks/:tab?', Networks],
     ['/storage', Storage],
     ['/storage/replace', ReplaceDisk],
+    ['/storage/differences', Differences],
+    ['/storage/recovery', Recovery],
     ['/storage/disks/:name/:tab?', DiskDetail],
     ['/fans', Fans],
     ['/ups', Ups],

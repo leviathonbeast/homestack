@@ -289,6 +289,7 @@
             <button class="sm" onclick={() => act({ action: 'parity-check' })} disabled={!!busy || !!running || !st.parity.synced || brokenSlots.length > 0 || !!st.hold}><Icon name="check" size={13} /> Check</button>
             <button class="sm ghost" onclick={showParity}>Details</button>
           </div>
+          <div class="foot"><a href="/storage/differences">Differences</a> · <a href="/storage/recovery">Recovery</a>{#if skipped && !st.parity.syncing} · <a href="/storage/differences">see what the sync would drop</a>{/if}</div>
         {/if}
       </div>
       <div class="card tile">

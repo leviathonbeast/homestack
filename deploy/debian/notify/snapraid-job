@@ -2,6 +2,7 @@
 # Runs SnapRAID with notifications when it starts, finishes or fails.
 #   snapraid-job sync [--force]   update parity (nightly)
 #   snapraid-job scrub            check part of the array against parity (weekly)
+#   snapraid-job status           read SnapRAID's status, alert on silent errors
 # Before syncing it checks how many files were deleted or modified since the
 # last sync, and stops if it's more than SNAPRAID_DELETE_LIMIT or
 # SNAPRAID_UPDATE_LIMIT, so an accident (or ransomware encrypting files)
@@ -58,6 +59,44 @@ record_result() { # action ok(true/false) summary: for Homestack's Storage page
   [ "$2" = true ] && echo "$j" > "$d/last-ok-$1.json"
   return 0
 }
+
+# status (Schedules → Parity status): reads SnapRAID's status, which comes
+# from its content file, not the data disks, and saves it for Homestack's
+# Storage and Recovery pages. Alerts when parity checks have found silent
+# errors, once per change in their number rather than every run. Nothing
+# to do with the array itself, so it doesn't need the array whole; while
+# another storage task runs it skips quietly, and the next run reads it.
+# It never takes the array lock (a mover or sync finding it held would skip
+# a night): from cron it waits first, so a task starting the same minute
+# gets going, then it steps aside for any that's running.
+if [ "$job" = status ]; then
+  [ -t 0 ] || sleep "${STATUS_DELAY:-45}"
+  flock -n /run/lock/homestack-array.lock true 2>/dev/null || exit 0
+  pgrep -x snapraid >/dev/null && exit 0
+  CONF=${SNAPRAID_CONF:-${STORAGE_SNAPRAID:-/etc/snapraid.conf}}
+  st=${HOMESTACK_STATE:-/var/lib/homestack-agent}
+  mkdir -p "$st"
+  out=$(snapraid -c "$CONF" status 2>&1); rc=$?
+  printf '%s\n' "$out" > "$st/snapraid-status.txt.new" && mv -f "$st/snapraid-status.txt.new" "$st/snapraid-status.txt"
+  bad=$(sed -nE 's/.*In the array there are ([0-9]+) errors.*/\1/p' <<<"$out" | head -1)
+  last=$(cat "$st/snapraid-status.bad" 2>/dev/null)
+  if [ -n "$bad" ]; then
+    record_result parity-status true "${bad} block(s) with silent errors: heal them on Storage → Recovery."
+    if [ "$bad" != "$last" ]; then
+      "$N" -l error -t "Parity check found silent errors" "${bad} block(s) on the array changed without being written (bit rot, or a failing disk). Parity can put them right: Storage → Recovery → Heal silent errors (or \`snapraid -e fix\`, then \`snapraid -p bad scrub\`)."
+    fi
+    echo "$bad" > "$st/snapraid-status.bad"
+  elif grep -q 'No error detected' <<<"$out"; then
+    record_result parity-status true "No errors."
+    [ -n "$last" ] && [ "$last" != 0 ] && "$N" -l success -t "Silent errors healed" "SnapRAID's status reports no errors any more."
+    echo 0 > "$st/snapraid-status.bad"
+  else
+    record_result parity-status false "snapraid status failed (exit $rc): $(tail -2 <<<"$out")"
+    exit 1
+  fi
+  exit 0
+fi
+
 what=$([ "$job" = sync ] && echo "Parity sync" || echo "Parity check")
 action=$([ "$job" = sync ] && echo parity-sync || echo parity-check)
 # Paused while a disk is being replaced (Homestack's Replace disk): a sync
@@ -167,10 +206,21 @@ release_snapshots() {
 # snap runs SnapRAID into the log, rc its exit code. If a sync still trips
 # over a snapshot (one was mounted again during the run), the snapshots are
 # released and it's run once more.
+# SnapRAID won't start while another snapraid holds its lock ("SnapRAID is
+# already in use!"): a status read by Schedules' Parity status, say. That
+# takes seconds, so wait for it, up to three minutes, rather than fail.
+inuse() { grep -q 'is already in use' <<<"$1"; }
 snap() { # snapraid arguments
   release_snapshots
-  snapraid -c "$CONF" "$@" >> "$log" 2>&1; rc=$?
-  if [ $rc -ne 0 ] && [ "$1" = sync ] && tail -50 "$log" | grep -q 'snapshot.*Too many levels of symbolic links'; then
+  local tries=0
+  while :; do
+    snapraid -c "$CONF" "$@" >> "$log" 2>&1; rc=$?
+    if [ $rc -eq 0 ] || [ $tries -ge 18 ] || ! inuse "$(tail -5 "$log")"; then break; fi
+    tries=$((tries + 1))
+    echo "Another snapraid is running (it holds SnapRAID's lock); trying again in 10 seconds." >> "$log"
+    sleep 10
+  done
+  if [ "$rc" -ne 0 ] && [ "$1" = sync ] && tail -50 "$log" | grep -q 'snapshot.*Too many levels of symbolic links'; then
     echo "SnapRAID couldn't open one of its ZFS snapshots: ZFS counts it as mounted somewhere. Releasing them again and trying once more." >> "$log"
     release_snapshots
     snapraid -c "$CONF" "$@" >> "$log" 2>&1; rc=$?
@@ -197,8 +247,15 @@ case $job in
     # failed. Trust that, not the file counts: after an interrupted sync they
     # can all be 0 while parity is still unfinished ("The last sync was
     # interrupted. Run it again!").
-    diff=$(snapraid -c "$CONF" diff 2>&1); drc=$?
-    if { [ $drc -ne 0 ] && [ $drc -ne 2 ]; } || ! grep -qE '^ *[0-9]+ equal$' <<<"$diff"; then
+    # -l: its list of changed files, for Homestack's Differences page.
+    dl=${SNAPRAID_DIFF_LOG:-/var/log/homestack-agent/snapraid-diff.log}
+    mkdir -p "$(dirname "$dl")" && echo sync > "$dl.by"
+    for _ in $(seq 18); do
+      diff=$(snapraid -c "$CONF" -l "$dl" diff 2>&1); drc=$?
+      if ! inuse "$diff"; then break; fi
+      sleep 10
+    done
+    if { [ "$drc" -ne 0 ] && [ "$drc" -ne 2 ]; } || ! grep -qE '^ *[0-9]+ equal$' <<<"$diff"; then
       tail -30 <<<"$diff" >> "$log"
       record_result "$action" false "snapraid diff failed (exit $drc), so the sync didn't start."
       "$N" -l error -t "Parity sync failed to start" "\`snapraid diff\` failed (exit $drc):"$'\n```\n'"$(tail -15 <<<"$diff")"$'\n```'
@@ -211,7 +268,7 @@ case $job in
     for k in copied relocated restored; do
       n=$(count "$k" "$diff"); [ "${n:-0}" -gt 0 ] && changes+=", $n $k"
     done
-    if [ $drc -eq 0 ]; then
+    if [ "$drc" -eq 0 ]; then
       record_result "$action" true "Nothing changed since the last sync."
       exit 0                                    # parity is complete and current: stay quiet
     fi
@@ -242,14 +299,14 @@ case $job in
     "$N" -t "Parity check started" "Scrubbing ${SNAPRAID_SCRUB_PERCENT}% of the array (blocks not checked for ${SNAPRAID_SCRUB_AGE}+ days)."
     snap scrub -p "$SNAPRAID_SCRUB_PERCENT" -o "$SNAPRAID_SCRUB_AGE"
     ;;
-  *) echo "usage: snapraid-job sync [--force] | scrub" >&2; exit 2 ;;
+  *) echo "usage: snapraid-job sync [--force] | scrub | status" >&2; exit 2 ;;
 esac
 
 result=$(grep -E 'Everything OK|errors|WARNING|DANGER|Nothing to do' "$log" | tail -5)
 # A container that kept a copy of a snapshot (released above): worth fixing.
 kept=$(grep -h 'kept its own copy' "$log" | sort -u | head -2)
 [ -z "$kept" ] || result+=$'\n\n'"$kept"
-if [ $rc -eq 0 ] && ! grep -qE 'DANGER|[1-9][0-9]* (data|io) errors' "$log"; then
+if [ "$rc" -eq 0 ] && ! grep -qE 'DANGER|[1-9][0-9]* (data|io) errors' "$log"; then
   "$N" -l success -t "$what finished" "Took $(elapsed).${changes:+ $changes.}"$'\n'"${result}"
   record_result "$action" true "Took $(elapsed).${changes:+ $changes.}"
 else

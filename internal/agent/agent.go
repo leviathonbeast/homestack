@@ -68,6 +68,8 @@ type Agent struct {
 	net   *netManager
 	arc   *arcManager
 	ups   *upsMonitor // the UPS page's history and events (upspage.go)
+	diffs diffStore   // the newest snapraid diff (differences.go)
+	recMu sync.Mutex  // recovery.json
 
 	xattr xattrOps    // mergerfs control files (faked in tests)
 	lay   layoutCache // where the storage is mounted (layout.go)
@@ -360,6 +362,10 @@ func (a *Agent) routes() http.Handler {
 	mux.HandleFunc("PUT /v1/zfs/arc", a.arc.putARC)
 	mux.HandleFunc("GET /v1/replace", a.getReplace)
 	mux.HandleFunc("GET /v1/ups", a.getUPS)
+	mux.HandleFunc("GET /v1/differences", a.getDifferences)
+	mux.HandleFunc("POST /v1/differences", a.postDifferences)
+	mux.HandleFunc("GET /v1/recovery", a.getRecovery)
+	mux.HandleFunc("POST /v1/recovery", a.postRecovery)
 	mux.HandleFunc("POST /v1/ups", a.postUPS)
 	mux.HandleFunc("POST /v1/replace", a.postReplace)
 	mux.HandleFunc("GET /v1/array", a.getArray)

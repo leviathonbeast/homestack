@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -289,6 +290,7 @@ var parityCache struct {
 	at      time.Time
 	summary []string
 	errors  string
+	fresh   bool // read it again as soon as nothing holds the array (forgetParityStatus)
 }
 
 func (a *Agent) parityStatus(ctx context.Context) ParityStatus {
@@ -330,10 +332,11 @@ func (a *Agent) parityStatus(ctx context.Context) ParityStatus {
 	ps.LastCheck = a.jobs.lastResult("parity-check")
 	ps.LastRun = a.jobs.lastResult("parity-sync")
 
-	// `snapraid status` reads the whole content file, so it's read every 30
-	// minutes, and again once a sync or check has finished since, or SnapRAID
-	// has saved the content file (a run by hand); never while a job holds the
-	// array or SnapRAID is running.
+	// `snapraid status` reads the whole content file. The scheduled Parity
+	// status (Schedules; snapraid-job status) reads it when it's set to and
+	// saves it; Homestack reads it itself once a sync, check or heal has
+	// finished since, or SnapRAID has saved the content file (a run by
+	// hand), never while a job holds the array or SnapRAID is running.
 	changed := []time.Time{newestFile(conf.content)}
 	for _, r := range []*JobResult{ps.LastRun, ps.LastCheck} {
 		if r != nil {
@@ -342,8 +345,13 @@ func (a *Agent) parityStatus(ctx context.Context) ParityStatus {
 	}
 	parityCache.Lock()
 	defer parityCache.Unlock()
-	if ps.Installed && ps.Synced && statusStale(parityCache.at, time.Now(), changed...) && a.jobs.lockHolder() == "" && !a.snapraidRunning(ctx) {
-		parityCache.at = time.Now()
+	if fi, err := os.Stat(a.statusFile()); err == nil && fi.ModTime().After(parityCache.at) && !parityCache.fresh {
+		if s, e := parseSnapStatus(readText(a.statusFile())); len(s) > 0 {
+			parityCache.summary, parityCache.errors, parityCache.at = s, e, fi.ModTime()
+		}
+	}
+	if ps.Installed && ps.Synced && (parityCache.fresh || statusStale(parityCache.at, time.Now(), changed...)) && a.jobs.lockHolder() == "" && !a.snapraidRunning(ctx) {
+		parityCache.at, parityCache.fresh = time.Now(), false
 		o, _ := a.cmd(ctx, 5*time.Minute, "snapraid", "-c", a.snapraidConf(), "status")
 		if s, e := parseSnapStatus(o); len(s) > 0 { // else keep the last one
 			parityCache.summary, parityCache.errors = s, e
@@ -358,14 +366,29 @@ func (a *Agent) parityStatus(ctx context.Context) ParityStatus {
 	return ps
 }
 
+// forgetParityStatus makes parityStatus read snapraid status again itself
+// once nothing holds the array (after a heal, whose errors should be gone),
+// rather than go by the scheduled one's file or the files' times.
+func forgetParityStatus() {
+	parityCache.Lock()
+	parityCache.fresh = true
+	parityCache.Unlock()
+}
+
+// statusFile is snapraid status as the scheduled Parity status saved it.
+func (a *Agent) statusFile() string { return filepath.Join(a.opt.StateDir, "snapraid-status.txt") }
+
 // statusStale says whether `snapraid status`, last read at, should be read
-// again: after 30 minutes, or once anything in changed is newer.
+// again by Homestack itself: never read yet, or anything in changed is
+// newer. (Reading it on a timer is the scheduled Parity status's job.)
 func statusStale(at, now time.Time, changed ...time.Time) bool {
-	if now.Sub(at) > 30*time.Minute {
+	if at.IsZero() {
 		return true
 	}
 	for _, t := range changed {
-		if t.After(at) {
+		// SnapRAID gives its content file a whole-second time: one saved in
+		// the same second as the last read may be newer than it.
+		if t.Add(time.Second).After(at) {
 			return true
 		}
 	}

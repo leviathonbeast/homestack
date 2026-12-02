@@ -1869,9 +1869,22 @@ var resilverPoll = 10 * time.Second
 // to the running job. Stop and agent shutdown send SIGINT (jobManager), so it
 // stops cleanly. rc is SnapRAID's exit code.
 func (a *Agent) runSnapraid(ctx context.Context, logPath string, args ...string) (int, error) {
-	a.releaseSnapshots(ctx)
 	full := append([]string{"-c", a.snapraidConf()}, args...)
-	return a.jobs.runLogged(ctx, logPath, "snapraid", full...)
+	// SnapRAID won't start while another snapraid holds its lock (a status
+	// read by Schedules' Parity status, say: seconds). Wait for it, up to
+	// three minutes, rather than fail.
+	for try := 0; ; try++ {
+		a.releaseSnapshots(ctx)
+		rc, err := a.jobs.runLogged(ctx, logPath, "snapraid", full...)
+		if err != nil || rc == 0 || try >= 18 || a.jobs.stopWanted() || !strings.Contains(readTail(logPath, 4096), "is already in use") {
+			return rc, err
+		}
+		select {
+		case <-ctx.Done():
+			return rc, err
+		case <-time.After(10 * time.Second):
+		}
+	}
 }
 
 // releaseSnapshots unmounts the ZFS snapshots SnapRAID 15 reads the data
