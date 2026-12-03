@@ -13,7 +13,7 @@ C=${HOMESTACK_CONTAINER:-homestack}
 
 docker inspect "$C" >/dev/null 2>&1 || { echo "There's no container called $C. Start Homestack first (or set HOMESTACK_CONTAINER to its name)."; exit 1; }
 
-# Where the storage is: the layout the agent last wrote (Settings → Storage),
+# Where the storage is: the layout the agent last wrote (Storage → Settings),
 # or Unraid's paths before it has.
 STORAGE_CACHE=/mnt/cache STORAGE_APPDATA=/mnt/user/appdata
 # shellcheck disable=SC1091
@@ -73,7 +73,7 @@ if ! command -v parted >/dev/null; then
   apt-get install -y -qq parted >/dev/null 2>&1 || echo "Note: install parted, so parity disks can be added from the Storage page."
 fi
 
-# Spin-down (Settings → Storage) puts idle hard disks in standby with hdparm.
+# Spin-down (Storage → Settings) puts idle hard disks in standby with hdparm.
 if ! command -v hdparm >/dev/null; then
   apt-get install -y -qq hdparm >/dev/null 2>&1 || echo "Note: install hdparm, so idle disks can be spun down."
 fi

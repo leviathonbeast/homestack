@@ -6,6 +6,10 @@
   import { navigate } from '../lib/router.svelte.js';
   import Icon from '../lib/Icon.svelte';
   import Menu from '../components/Menu.svelte';
+  import Modal from '../components/Modal.svelte';
+  import VMFolders from '../components/VMFolders.svelte';
+
+  let showSettings = $state(false);
 
   let list = $state(null);
   let error = $state('');
@@ -39,6 +43,7 @@
       <p class="sub">{list ? `${running} of ${list.length} running · ${bytes(assigned)} memory assigned` : ' '}</p>
     </div>
     <div class="hdr-acts">
+      <button onclick={() => (showSettings = true)}><Icon name="settings" size={15} /> Settings</button>
       <a class="btn" href="/vms/templates"><Icon name="copy" size={16} /> Templates</a>
       <a class="btn primary" href="/vms/new"><Icon name="plus" size={16} /> New VM</a>
     </div>
@@ -98,6 +103,12 @@
   </div>
 </div>
 
+
+{#if showSettings}
+  <Modal title="VM settings" width={560} onclose={() => (showSettings = false)}>
+    <VMFolders />
+  </Modal>
+{/if}
 <style>
   .err { display: flex; gap: 8px; align-items: center; padding: 12px 16px; color: var(--red-text); margin-bottom: 14px; }
   .vrow { display: flex; align-items: center; gap: 14px; padding: 14px 16px 14px 18px; border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.1s; }

@@ -88,7 +88,7 @@ func (a *Agent) putMover(w http.ResponseWriter, r *http.Request) {
 // managed here (st != nil), and the age when it was set on the web page.
 func (a *Agent) writeMoverFile(st *sharesState) error {
 	var b strings.Builder
-	b.WriteString("# Written by Homestack (Shares page and Settings → Storage). Read by the mover.\n")
+	b.WriteString("# Written by Homestack (Shares page, and the Mover in Storage → Jobs). Read by the mover.\n")
 	if st != nil {
 		b.WriteString("MOVER_SHARES=\"" + strings.Join(a.moverShareList(*st), " ") + "\"\n")
 	}

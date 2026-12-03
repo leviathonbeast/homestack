@@ -39,8 +39,9 @@ type ContainerView struct {
 	Service         string     `json:"service,omitempty"`
 	Networks        []string   `json:"networks"`
 	UpdateAvailable bool       `json:"updateAvailable"`
-	CPU             *float64   `json:"cpu,omitempty"` // percent of one core, while a page is watching
-	Mem             *uint64    `json:"mem,omitempty"` // bytes
+	Pulled          bool       `json:"pulled,omitempty"` // a newer image is pulled, not in use until applied
+	CPU             *float64   `json:"cpu,omitempty"`    // percent of one core, while a page is watching
+	Mem             *uint64    `json:"mem,omitempty"`    // bytes
 }
 
 type StackView struct {
@@ -52,6 +53,7 @@ type StackView struct {
 	Total           int             `json:"total"`
 	External        bool            `json:"external"`
 	UpdateAvailable bool            `json:"updateAvailable"`
+	Pulled          bool            `json:"pulled,omitempty"` // some container has a newer image pulled
 	Busy            string          `json:"busy,omitempty"`
 	Modified        int64           `json:"modified,omitempty"`
 	CPU             *float64        `json:"cpu,omitempty"` // its running containers added up
@@ -67,10 +69,12 @@ func composeProjectName(dir string) string {
 }
 
 func (s *Server) containerView(c docker.Container) ContainerView {
+	ref, pulled := s.imageRef(c)
 	v := ContainerView{
 		ID:      c.ID,
 		Name:    c.Name(),
-		Image:   c.Image,
+		Image:   ref,
+		Pulled:  pulled,
 		State:   c.State,
 		Status:  c.Status,
 		Created: c.Created,
@@ -110,7 +114,7 @@ func (s *Server) containerView(c docker.Container) ContainerView {
 		v.Networks = append(v.Networks, n)
 	}
 	sort.Strings(v.Networks)
-	v.UpdateAvailable = s.updates.available(c.Image)
+	v.UpdateAvailable = s.updates.available(ref)
 	if c.State == "running" {
 		if u, ok := s.metrics.usageFor(c.ID); ok {
 			v.CPU, v.Mem = &u.CPU, &u.Mem
@@ -220,6 +224,9 @@ func finishStack(sv *StackView) {
 		}
 		if c.UpdateAvailable {
 			sv.UpdateAvailable = true
+		}
+		if c.Pulled {
+			sv.Pulled = true
 		}
 		if c.CPU != nil && c.Mem != nil {
 			if sv.CPU == nil {
@@ -447,6 +454,8 @@ var stackActions = map[string][][]string{
 	"restart": {{"restart"}},
 	"pull":    {{"pull"}},
 	"update":  {{"pull"}, {"up", "-d", "--remove-orphans"}},
+	// Recreate the containers on the images already pulled, without pulling.
+	"apply": {{"up", "-d", "--remove-orphans"}},
 }
 
 func (s *Server) stackAction(w http.ResponseWriter, r *http.Request) {
@@ -477,27 +486,29 @@ func (s *Server) stackAction(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
 	defer cancel()
 	out := newNDJSON(w)
-	tail := &tailBuffer{max: 8}
-	emit := func(line string) { out.line(line); tail.add(line) }
+	tail := &tailBuffer{max: 8}             // for an alert
+	all := &tailBuffer{max: inboxOutputMax} // for the notification centre
+	say := func(line string) { out.line(line); all.add(line) }
+	emit := func(line string) { say(line); tail.add(line) }
 	var runErr error
 	for _, args := range steps {
-		out.line("$ docker compose " + strings.Join(args, " "))
+		say("$ docker compose " + strings.Join(args, " "))
 		if runErr = docker.Compose(ctx, dir, args, emit); runErr != nil {
 			break
 		}
 	}
-	s.notifyStackResult(name, action, runErr, tail.get())
-	if runErr == nil && action == "update" {
+	if runErr == nil && (action == "update" || action == "apply") {
 		if s.store.Settings().PruneAfterUpdate {
-			out.line("$ docker image prune")
+			say("$ docker image prune")
 			if rep, err := s.docker.ImagesPrune(ctx, false); err == nil {
-				out.line(fmt.Sprintf("Removed %d old images, freed %s", rep.Deleted, humanBytes(rep.SpaceReclaimed)))
+				say(fmt.Sprintf("Removed %d old images, freed %s", rep.Deleted, humanBytes(rep.SpaceReclaimed)))
 			} else {
-				out.line("Couldn't prune old images: " + err.Error())
+				say("Couldn't prune old images: " + err.Error())
 			}
 		}
 	}
-	if runErr == nil && (action == "update" || action == "pull") {
+	s.notifyStackResult(name, action, runErr, tail.get(), all.get())
+	if runErr == nil && (action == "update" || action == "pull" || action == "apply") {
 		go s.updates.recheckStack(name)
 	}
 	out.done(runErr)
@@ -524,12 +535,15 @@ func (s *Server) deleteStack(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
 	defer cancel()
 	out := newNDJSON(w)
+	all := &tailBuffer{max: inboxOutputMax}
+	say := func(line string) { out.line(line); all.add(line) }
 	args := []string{"down", "--remove-orphans"}
 	if removeVolumes {
 		args = append(args, "--volumes")
 	}
-	out.line("$ docker compose " + strings.Join(args, " "))
-	if err := docker.Compose(ctx, dir, args, out.line); err != nil {
+	say("$ docker compose " + strings.Join(args, " "))
+	if err := docker.Compose(ctx, dir, args, say); err != nil {
+		s.notifyStackResult(name, "delete", err, nil, all.get())
 		out.done(err)
 		return
 	}
@@ -539,10 +553,13 @@ func (s *Server) deleteStack(w http.ResponseWriter, r *http.Request) {
 	_ = os.MkdirAll(trash, 0o755)
 	dest := filepath.Join(trash, fmt.Sprintf("%s-%s", name, time.Now().Format("20060102-150405")))
 	if err := os.Rename(dir, dest); err != nil {
-		out.done(fmt.Errorf("the stack is down, but its folder couldn't be moved: %v", err))
+		err = fmt.Errorf("the stack is down, but its folder couldn't be moved: %v", err)
+		s.notifyStackResult(name, "delete", err, nil, all.get())
+		out.done(err)
 		return
 	}
-	out.line("Moved the stack folder to " + dest)
+	say("Moved the stack folder to " + dest)
+	s.notifyStackResult(name, "delete", nil, nil, all.get())
 	out.done(nil)
 }
 

@@ -1,5 +1,5 @@
 <script>
-  // Settings → Storage: where the shares, the cache and the disks are
+  // Storage → Settings: where the shares, the cache and the disks are
   // mounted. It tells Homestack (and the mover and alert jobs) where to
   // look; it doesn't mount or move anything. The agent checks a change
   // against what's mounted before saving it (internal/agent/layout.go).

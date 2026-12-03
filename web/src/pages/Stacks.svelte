@@ -2,10 +2,16 @@
   import { api } from '../lib/api.js';
   import { live } from '../lib/state.svelte.js';
   import { stateColor, stackStatusLabel, portUrl, ago, appUrl, bytes, percent } from '../lib/format.js';
-  import { stackAction, deleteStack } from '../lib/actions.js';
-  import { navigate } from '../lib/router.svelte.js';
+  import { stackAction, deleteStack, stackBusyLabel } from '../lib/actions.js';
+  import { navigate, query } from '../lib/router.svelte.js';
   import Icon from '../lib/Icon.svelte';
   import Menu from '../components/Menu.svelte';
+  import Modal from '../components/Modal.svelte';
+  import StackSettings from '../components/StackSettings.svelte';
+
+  // The stacks' settings (folder, app links, update checks), opened from
+  // the header, or by /stacks?settings (where Settings → Stacks used to be).
+  let showSettings = $state(query('settings') != null);
 
   let stacks = $state(null);
   let error = $state('');
@@ -36,16 +42,17 @@
       if (search && !s.name.toLowerCase().includes(search.toLowerCase())) return false;
       if (filter === 'running') return s.status === 'running' || s.status === 'partial';
       if (filter === 'stopped') return s.status === 'stopped' || s.status === 'inactive';
-      if (filter === 'updates') return s.updateAvailable;
+      if (filter === 'updates') return s.updateAvailable || s.pulled;
       return true;
     }),
   );
-  const withUpdates = $derived(managed.filter((s) => s.updateAvailable));
+  // Newer images on the registry, or pulled and waiting to be applied.
+  const withUpdates = $derived(managed.filter((s) => s.updateAvailable || s.pulled));
   const counts = $derived({
     all: managed.length,
     running: managed.filter((s) => s.status === 'running' || s.status === 'partial').length,
     stopped: managed.filter((s) => s.status === 'stopped' || s.status === 'inactive').length,
-    updates: managed.filter((s) => s.updateAvailable).length,
+    updates: managed.filter((s) => s.updateAvailable || s.pulled).length,
   });
 
   function webs(s) {
@@ -69,7 +76,9 @@
       { label: 'Logs', icon: 'logs', onclick: () => navigate(`/stacks/${s.name}/logs`) },
       { divider: true },
       up ? { label: 'Restart', icon: 'restart', onclick: () => stackAction(s.name, 'restart') } : null,
-      { label: 'Pull and update', icon: 'download', onclick: () => stackAction(s.name, 'update') },
+      { label: 'Update', icon: 'download', hint: 'Pull new images and recreate', onclick: () => stackAction(s.name, 'update') },
+      { label: 'Pull only', icon: 'download', hint: 'Download new images, apply them later', onclick: () => stackAction(s.name, 'pull') },
+      s.pulled ? { label: 'Apply pulled images', icon: 'upgrade', hint: 'Recreate on the images pulled', onclick: () => stackAction(s.name, 'apply') } : null,
       s.total ? { label: 'Take down', icon: 'power', hint: 'Remove containers, keep data', onclick: () => stackAction(s.name, 'down') } : null,
       { divider: true },
       { label: 'Delete stack', icon: 'trash', danger: true, onclick: () => deleteStack(s.name) },
@@ -84,6 +93,7 @@
       <p class="sub">Each stack is a folder with a compose file. Start, stop, update and edit them here.</p>
     </div>
     <div class="row">
+      <button onclick={() => (showSettings = true)}><Icon name="settings" size={15} /> Settings</button>
       <a class="btn primary" href="/stacks/new"><Icon name="plus" size={16} /> New stack</a>
     </div>
   </div>
@@ -96,11 +106,18 @@
         <span class="badge amber">{withUpdates.length}</span>
       </div>
       {#each withUpdates as s (s.name)}
+        {@const newer = s.updateAvailable}
         <div class="urow">
           <a href="/stacks/{s.name}"><strong>{s.name}</strong></a>
-          <span class="dim truncate">{[...new Set(s.containers.filter((x) => x.updateAvailable).map((x) => x.image))].join(', ')}</span>
+          <span class="dim truncate">{[...new Set(s.containers.filter((x) => (newer ? x.updateAvailable : x.pulled)).map((x) => x.image))].join(', ')}</span>
+          {#if !newer}<span class="badge accent tiny nowrap">Pulled, not applied</span>{/if}
           <span class="spacer"></span>
-          <button class="sm primary" disabled={!!s.busy} onclick={() => stackAction(s.name, 'update')}><Icon name="download" size={14} /> Update</button>
+          {#if newer}
+            <button class="sm" disabled={!!s.busy} onclick={() => stackAction(s.name, 'pull')} title="Download the new images now. The containers keep running the old ones until you apply them.">Pull only</button>
+            <button class="sm primary" disabled={!!s.busy} onclick={() => stackAction(s.name, 'update')} title="Pull the new images and recreate the containers on them"><Icon name="download" size={14} /> Update</button>
+          {:else}
+            <button class="sm primary" disabled={!!s.busy} onclick={() => stackAction(s.name, 'apply')} title="Recreate the containers on the images already pulled"><Icon name="upgrade" size={14} /> Apply</button>
+          {/if}
         </div>
       {/each}
     </section>
@@ -140,8 +157,8 @@
           </div>
           <div class="badges">
             <span class="muted small">{stackStatusLabel(s.status)}{s.total ? ` · ${s.running}/${s.total}` : ''}</span>
-            {#if s.updateAvailable}<span class="badge amber tiny">Update</span>{/if}
-            {#if s.busy}<span class="badge accent tiny"><Icon name="loader" size={11} class="spin" /> {s.busy}</span>{/if}
+            {#if s.updateAvailable}<span class="badge amber tiny">Update</span>{:else if s.pulled}<span class="badge accent tiny" title="New images pulled, not in use until applied">Pulled</span>{/if}
+            {#if s.busy}<span class="badge accent tiny"><Icon name="loader" size={11} class="spin" /> {stackBusyLabel(s.busy)}</span>{/if}
           </div>
           {#if s.containers.length}<div class="dim small truncate" title={services(s).join(', ')}>{services(s).join(', ')}</div>{/if}
           {#if s.cpu != null}
@@ -197,8 +214,8 @@
           <div class="main">
             <div class="row">
               <strong>{s.name}</strong>
-              {#if s.updateAvailable}<span class="badge amber">Update available</span>{/if}
-              {#if s.busy}<span class="badge accent"><Icon name="loader" size={12} class="spin" /> {s.busy}</span>{/if}
+              {#if s.updateAvailable}<span class="badge amber">Update available</span>{:else if s.pulled}<span class="badge accent" title="New images pulled, not in use until applied">Pulled, not applied</span>{/if}
+              {#if s.busy}<span class="badge accent"><Icon name="loader" size={12} class="spin" /> {stackBusyLabel(s.busy)}</span>{/if}
             </div>
             <div class="meta">
               <span>{stackStatusLabel(s.status)}{s.total ? ` · ${s.running} of ${s.total} running` : ''}</span>
@@ -251,6 +268,12 @@
   {/if}
 </div>
 
+
+{#if showSettings}
+  <Modal title="Stack settings" width={560} onclose={() => (showSettings = false)}>
+    <StackSettings />
+  </Modal>
+{/if}
 <style>
   .updates { margin-bottom: 14px; border-color: color-mix(in srgb, var(--amber) 35%, var(--border)); }
   .updates .card-header :global(svg) { color: var(--amber); }

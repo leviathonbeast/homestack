@@ -387,7 +387,7 @@ func (a *Agent) nextData(ctx context.Context, p *assignPlan, pools []Pool) *Next
 		n = max(n, l.DiskNum(d.Path))
 	}
 	if len(p.conf.data) > 0 && n == 0 {
-		return &NextSlot{Label: "New disk", Blocked: fmt.Sprintf("The data disks aren't mounted at %sN, so Homestack can't tell what a new one would be called. Set where they are in Settings → Storage, or add it by hand.", l.DiskPrefix)}
+		return &NextSlot{Label: "New disk", Blocked: fmt.Sprintf("The data disks aren't mounted at %sN, so Homestack can't tell what a new one would be called. Set where they are in Storage → Settings, or add it by hand.", l.DiskPrefix)}
 	}
 	n++
 	s := &NextSlot{Name: fmt.Sprintf("d%d", n), Label: fmt.Sprintf("Disk %d", n), Pool: l.DiskPool(n), Path: l.DiskPath(n)}

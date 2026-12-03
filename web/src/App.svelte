@@ -1,14 +1,15 @@
 <script>
   import { onMount } from 'svelte';
   import { api, subscribe } from './lib/api.js';
-  import { session, live, bumpLive, applyTheme, features, jobs } from './lib/state.svelte.js';
-  import { route, match } from './lib/router.svelte.js';
+  import { session, live, bumpLive, applyTheme, features, jobs, inbox } from './lib/state.svelte.js';
+  import { route, match, navigate } from './lib/router.svelte.js';
   import Icon from './lib/Icon.svelte';
 
   import Sidebar from './components/Sidebar.svelte';
   import Toasts from './components/Toasts.svelte';
   import ConfirmHost from './components/ConfirmHost.svelte';
   import JobsPanel from './components/JobsPanel.svelte';
+  import NotificationCentre from './components/NotificationCentre.svelte';
 
   import Auth from './pages/Auth.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -29,7 +30,6 @@
   import DiskDetail from './pages/DiskDetail.svelte';
   import Fans from './pages/Fans.svelte';
   import Ups from './pages/Ups.svelte';
-  import Schedules from './pages/Schedules.svelte';
   import Shares from './pages/Shares.svelte';
   import Files from './pages/Files.svelte';
   import VMDetail from './pages/VMDetail.svelte';
@@ -47,14 +47,13 @@
     ['/images', Images],
     ['/volumes', Volumes],
     ['/networks/:tab?', Networks],
-    ['/storage', Storage],
     ['/storage/replace', ReplaceDisk],
     ['/storage/differences', Differences],
     ['/storage/recovery', Recovery],
     ['/storage/disks/:name/:tab?', DiskDetail],
+    ['/storage/:tab?', Storage],
     ['/fans', Fans],
-    ['/ups', Ups],
-    ['/schedules', Schedules],
+    ['/power', Ups],
     ['/shares', Shares],
     ['/files', Files],
     ['/vms', VMs],
@@ -63,6 +62,18 @@
     ['/vms/:name/:tab?', VMDetail],
     ['/settings/:section?', Settings],
   ];
+
+  // Where pages used to be, so old links and bookmarks still land.
+  const moved = {
+    '/ups': '/power',
+    '/schedules': '/storage/jobs',
+    '/settings/storage': '/storage/settings',
+    '/settings/stacks': '/stacks?settings',
+    '/settings/appearance': '/settings/account',
+  };
+  $effect(() => {
+    if (moved[route.path]) navigate(moved[route.path], { replace: true });
+  });
 
   const current = $derived.by(() => {
     for (const [pattern, component] of routes) {
@@ -96,6 +107,10 @@
     const close = subscribe('/events', {
       ready: () => (live.connected = true),
       docker: () => bumpLive(),
+      inbox: (d) => {
+        inbox.unread = d.unread;
+        inbox.tick++;
+      },
       error: () => (live.connected = false),
     });
     return () => {
@@ -121,7 +136,7 @@
     live.tick;
     route.path;
     api.get('/stacks')
-      .then((list) => (stackUpdates = list.filter((s) => s.updateAvailable && !s.external).length))
+      .then((list) => (stackUpdates = list.filter((s) => (s.updateAvailable || s.pulled) && !s.external).length))
       .catch(() => {});
   });
 
@@ -146,6 +161,10 @@
   <div class="topbar">
     <button class="ghost icon" onclick={() => (menuOpen = true)} aria-label="Open menu"><Icon name="menu" size={20} /></button>
     <strong>Homestack</strong>
+    <span class="grow"></span>
+    <button class="ghost icon bell" onclick={() => (inbox.open = !inbox.open)} aria-label="Notifications{inbox.unread ? `, ${inbox.unread} unread` : ''}">
+      <Icon name="bell" size={19} />{#if inbox.unread}<span class="unread">{inbox.unread > 99 ? '99+' : inbox.unread}</span>{/if}
+    </button>
   </div>
   <!-- Room below the content while the output panel is open, so nothing is stuck behind it. -->
   <main class:jobs-room={jobs.open && jobs.list.length > 0}>
@@ -154,6 +173,7 @@
     {/key}
   </main>
   <JobsPanel />
+  <NotificationCentre />
 {/if}
 <Toasts />
 <ConfirmHost />
@@ -163,6 +183,12 @@
   main.jobs-room { padding-bottom: 330px; }
   .splash { min-height: 100vh; display: grid; place-items: center; color: var(--text-3); }
   .topbar { display: none; }
+  .grow { flex: 1; }
+  .bell { position: relative; }
+  .unread {
+    position: absolute; top: 1px; right: 0; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 99px;
+    background: var(--red); color: #fff; font-size: 10.5px; font-weight: 600; display: grid; place-items: center; line-height: 1;
+  }
   @media (max-width: 860px) {
     main { margin-left: 0; }
     .topbar {

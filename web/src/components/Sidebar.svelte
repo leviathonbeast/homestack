@@ -1,26 +1,48 @@
 <script>
   import Icon from '../lib/Icon.svelte';
   import { route } from '../lib/router.svelte.js';
-  import { session, theme, applyTheme, live, features } from '../lib/state.svelte.js';
+  import { session, theme, applyTheme, live, features, inbox } from '../lib/state.svelte.js';
   import { api } from '../lib/api.js';
 
   let { open = $bindable(false), updates = 0 } = $props();
 
-  const nav = $derived([
-    { href: '/', label: 'Dashboard', icon: 'dashboard' },
-    { href: '/stacks', label: 'Stacks', icon: 'layers' },
-    { href: '/containers', label: 'Containers', icon: 'box' },
-    features.vms ? { href: '/vms', label: 'VMs', icon: 'vm' } : null,
-    features.host ? { href: '/storage', label: 'Storage', icon: 'disk' } : null,
-    features.host ? { href: '/shares', label: 'Shares', icon: 'share' } : null,
-    features.host ? { href: '/files', label: 'Files', icon: 'folder' } : null,
-    features.host ? { href: '/fans', label: 'Fans', icon: 'fan' } : null,
-    features.host ? { href: '/ups', label: 'UPS', icon: 'power' } : null,
-    features.host ? { href: '/schedules', label: 'Schedules', icon: 'clock' } : null,
-    { href: '/images', label: 'Images', icon: 'disc' },
-    { href: '/volumes', label: 'Volumes', icon: 'database' },
-    { href: '/networks', label: 'Networks', icon: 'network' },
-  ].filter(Boolean));
+  // In groups, in the order you'd go through them: the apps, the VMs, where
+  // things are kept, then the server itself.
+  const groups = $derived(
+    [
+      { items: [{ href: '/', label: 'Dashboard', icon: 'dashboard' }] },
+      {
+        title: 'Apps',
+        items: [
+          { href: '/stacks', label: 'Stacks', icon: 'layers' },
+          { href: '/containers', label: 'Containers', icon: 'box' },
+          { href: '/images', label: 'Images', icon: 'disc' },
+          { href: '/volumes', label: 'Volumes', icon: 'database' },
+          features.vms ? { href: '/vms', label: 'VMs', icon: 'vm' } : null,
+        ],
+      },
+      features.host
+        ? {
+            title: 'Storage',
+            items: [
+              { href: '/storage', label: 'Array and disks', icon: 'disk' },
+              { href: '/shares', label: 'Shares', icon: 'share' },
+              { href: '/files', label: 'Files', icon: 'folder' },
+            ],
+          }
+        : null,
+      {
+        title: 'Server',
+        items: [
+          { href: '/networks', label: 'Network', icon: 'network' },
+          features.host ? { href: '/power', label: 'Power', icon: 'power' } : null,
+          features.host ? { href: '/fans', label: 'Fans', icon: 'fan' } : null,
+        ],
+      },
+    ]
+      .filter(Boolean)
+      .map((g) => ({ ...g, items: g.items.filter(Boolean) })),
+  );
 
   function active(href) {
     return href === '/' ? route.path === '/' : route.path === href || route.path.startsWith(href + '/');
@@ -51,16 +73,22 @@
     <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M9 12.5 16 9l7 3.5-7 3.5z" fill="var(--on-accent)"/><path d="m9 16.5 7 3.5 7-3.5" fill="none" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/><path d="m9 20.5 7 3.5 7-3.5" fill="none" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".6"/></svg>
     <span>Homestack</span>{#if session.version}<small class="ver">v{session.version}</small>{/if}
   </a>
+  <button class="ghost icon bell" onclick={() => (inbox.open = !inbox.open)} title="Notifications" aria-label="Notifications{inbox.unread ? `, ${inbox.unread} unread` : ''}">
+    <Icon name="bell" size={17} />{#if inbox.unread}<span class="unread">{inbox.unread > 99 ? '99+' : inbox.unread}</span>{/if}
+  </button>
 
   <nav>
-    {#each nav as item}
-      <a href={item.href} class:active={active(item.href)}>
-        <Icon name={item.icon} size={17} />
-        <span>{item.label}</span>
-        {#if item.href === '/stacks' && updates}
-          <span class="count" title="{updates} with updates">{updates}</span>
-        {/if}
-      </a>
+    {#each groups as g}
+      {#if g.title}<div class="group">{g.title}</div>{/if}
+      {#each g.items as item}
+        <a href={item.href} class:active={active(item.href)}>
+          <Icon name={item.icon} size={17} />
+          <span>{item.label}</span>
+          {#if item.href === '/stacks' && updates}
+            <span class="count" title="{updates} with updates">{updates}</span>
+          {/if}
+        </a>
+      {/each}
     {/each}
   </nav>
 
@@ -95,8 +123,15 @@
   }
   .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 18px; color: var(--text); font-weight: 650; font-size: 16px; letter-spacing: -0.02em; }
   .brand:hover { text-decoration: none; }
+  .bell { position: absolute; top: 16px; right: 12px; }
+  .unread {
+    position: absolute; top: 0; right: -2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
+    background: var(--red); color: #fff; font-size: 10px; font-weight: 600; display: grid; place-items: center; line-height: 1;
+  }
   .ver { font-size: 11px; font-weight: 500; color: var(--text-3); letter-spacing: 0; margin-left: -4px; align-self: flex-end; padding-bottom: 2px; }
   nav, .bottom { display: grid; gap: 2px; }
+  nav { overflow-y: auto; min-height: 0; }
+  .group { padding: 14px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-3); }
   nav a, .bottom > a {
     display: flex; align-items: center; gap: 11px; padding: 8px 10px; border-radius: 8px;
     color: var(--text-2); font-weight: 500; font-size: 14px; transition: background 0.1s, color 0.1s;

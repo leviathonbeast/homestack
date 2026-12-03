@@ -14,7 +14,7 @@
 
   let data = $state(null);
   let roots = $state([]);
-  let owner = $state('nobody:users'); // who owns the shares' files (Settings → Storage)
+  let owner = $state('nobody:users'); // who owns the shares' files (Storage → Settings)
   let error = $state('');
   let loading = $state(false);
   let filter = $state('');

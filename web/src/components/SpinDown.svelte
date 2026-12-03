@@ -1,5 +1,5 @@
 <script>
-  // Settings → Storage: spin idle hard disks down, like Unraid's spin down
+  // Storage → Settings: spin idle hard disks down, like Unraid's spin down
   // delay. The agent watches each disk's reads and writes and puts one in
   // standby after this long without any (internal/agent/spindown.go).
   import { onMount } from 'svelte';
@@ -50,7 +50,7 @@
         <select value={v.delayMinutes} onchange={(e) => save(+e.target.value)} disabled={saving} style="max-width:220px">
           {#each v.delays as m}<option value={m}>{label(m)}</option>{/each}
         </select>
-        <span class="hint">Applies to the {v.disks} SATA hard disk{v.disks === 1 ? '' : 's'} (not SSDs, NVMe or the boot drive). Each one can also be spun down now from its menu on Storage. Very short delays mean more spin-ups, which wear a disk more than running does: 30 minutes or more is usual.</span>
+        <span class="hint">Applies to the {v.disks} SATA hard disk{v.disks === 1 ? '' : 's'} (not SSDs, NVMe or the boot drive). To spin them down now, use Spin down all on the Overview, or a disk's own menu. Very short delays mean more spin-ups, which wear a disk more than running does: 30 minutes or more is usual.</span>
       </label>
       {#if v.problem}<div class="note amber"><Icon name="alert" size={15} /><span>{v.problem}</span></div>{/if}
     </div>

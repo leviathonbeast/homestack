@@ -127,7 +127,6 @@
     ['all', 'Everything', 'Every message goes to both at the same time, so a slow or broken Discord never delays your phone.'],
   ];
 
-  const levelIcon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' };
 </script>
 
 {#if error}
@@ -256,27 +255,12 @@
   <section class="card">
     <div class="card-header"><h2>Alerts from the server's own scripts</h2></div>
     <div class="card-body stack-v">
-      <p class="small">ZFS, SMART, disk space checks and the mover can post to the same channel with the <code>homestack notify</code> command. They use the Discord and ntfy settings saved here, and send nothing while both are removed or "Server alerts" is off.</p>
+      <p class="small">ZFS, SMART, disk space checks and the mover can post to the same channel with the <code>homestack notify</code> command. They use the Discord and ntfy settings saved here, and send nothing while both are removed or "Server alerts" is off. Every message also goes under the bell (the notification centre), sent or not.</p>
       <pre class="fix">docker exec homestack homestack notify -level warning -title "Disk space" "The cache is 92% full"</pre>
       <p class="hint">Ready-made hooks for ZFS, SMART and disk space are in <code>deploy/debian/notify/</code>.</p>
     </div>
   </section>
 
-  {#if info.recent.length}
-    <section class="card">
-      <div class="card-header"><h2>Recently sent</h2><span class="dim small">since Homestack started</span></div>
-      <div class="recent">
-        {#each info.recent as r}
-          <div class="sent {r.ok ? r.level : 'failed'}">
-            <Icon name={r.ok ? levelIcon[r.level] || 'info' : 'x'} size={15} />
-            <span class="grow"><span class="title">{r.title}</span>{#if r.ok && r.error}<small class="warntext">{r.error}</small>{:else if r.error}<small class="errtext">{r.error}</small>{/if}</span>
-            {#if r.via}<span class="via">{r.via.replace('+', ' + ')}</span>{/if}
-            <span class="dim small">{ago(r.time)}</span>
-          </div>
-        {/each}
-      </div>
-    </section>
-  {/if}
 {/if}
 
 <style>
@@ -298,18 +282,6 @@
   .toggle span { display: grid; }
   .toggle small { color: var(--text-3); font-size: 12.5px; }
   .fix { margin: 0; padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-  .recent { display: grid; }
-  .sent { display: flex; gap: 10px; align-items: flex-start; padding: 10px 18px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
-  .sent:last-child { border-bottom: 0; }
-  .sent > :global(svg) { flex: none; margin-top: 2px; }
-  .sent.success > :global(svg) { color: var(--green); }
-  .sent.info > :global(svg) { color: var(--accent); }
-  .sent.warning > :global(svg) { color: var(--amber); }
-  .sent.error > :global(svg), .sent.failed > :global(svg) { color: var(--red); }
-  .sent .grow { display: grid; }
-  .errtext { color: var(--red-text); font-size: 12.5px; }
-  .warntext { color: var(--amber-text); font-size: 12.5px; }
-  .via { font-size: 11.5px; color: var(--text-3); border: 1px solid var(--border); border-radius: 99px; padding: 0 7px; white-space: nowrap; }
   .ntgrid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
   .modes { display: grid; gap: 8px; }
   .dim-2 { color: var(--text-2); margin: 0; }

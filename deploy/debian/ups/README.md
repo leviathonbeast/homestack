@@ -17,9 +17,9 @@ For the last row to bring the server back, set the BIOS option **Restore on AC/P
 
 Other alerts: lost contact with the UPS for 5 minutes (then "reconnected"), and "battery needs replacing".
 
-## The UPS page
+## The Power page
 
-Homestack's **UPS** page (in the sidebar; the UPS tiles on Storage and the Dashboard open it) shows everything NUT reports, the last 24 hours of load, battery and mains voltage, and the UPS's events (power cuts, low battery, self-tests, lost contact, changes made there). From it you can:
+Homestack's **Power** page (in the sidebar under Server; the Dashboard's Power card opens it) has Reboot and Shut down, and for the UPS shows everything NUT reports, the last 24 hours of load, battery and mains voltage, and the UPS's events (power cuts, low battery, self-tests, lost contact, changes made there). From it you can:
 
 - change the shutdown settings above (it rewrites the files below to match, restarts NUT, and puts everything back if NUT doesn't come back with them; not while on battery);
 - run the UPS's battery and front panel tests, and switch its beeper, when the model offers them;
@@ -30,7 +30,7 @@ Every change asks first and says what it does. Homestack never offers a shutdown
 
 | File | Installed as |
 | --- | --- |
-| `homestack-ups.conf` | `/etc/default/homestack-ups`: the timer and low-battery limits, and the battery's date. Change them on the UPS page, or edit and re-run the installer |
+| `homestack-ups.conf` | `/etc/default/homestack-ups`: the timer and low-battery limits, and the battery's date. Change them on the Power page, or edit and re-run the installer |
 | `ups.conf.in`, `upsmon.conf.in`, `upssched.conf.in` | `/etc/nut/` (generated; `upsd.conf` listens on localhost only; `upsd.users` has the `upsmon` and `homestack` users) |
 | `ups-event` | `/usr/local/sbin/`: alerts, and starts the shutdown when the timer runs out |
 | `ups-shutdown` | `/usr/local/sbin/`: upsmon's shutdown command |

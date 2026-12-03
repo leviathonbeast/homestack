@@ -261,7 +261,7 @@ type PartInfo struct {
 
 // Parts are the parts, in the order they're restored.
 var Parts = []PartInfo{
-	{"storage", "The array", "Where the storage is mounted (Settings → Storage), snapraid.conf, the storage's mounts in /etc/fstab (only those), the ZFS pools (by their IDs) and the ZFS cache limit.", true, true},
+	{"storage", "The array", "Where the storage is mounted (Storage → Settings), snapraid.conf, the storage's mounts in /etc/fstab (only those), the ZFS pools (by their IDs) and the ZFS cache limit.", true, true},
 	{"system", "System settings", "Docker's settings (/etc/docker/daemon.json) and the drop-ins that make Docker and the VMs wait for the array at boot. Docker uses them from its next restart.", true, true},
 	{"shares", "Shares and their users", "Samba's settings, the shares, and the share users with their passwords and user IDs, so file ownership on the array still matches.", true, true},
 	{"schedules", "Schedules and alerts", "When the checks, the mover, parity and backups run; the alert settings and the mover's.", true, true},

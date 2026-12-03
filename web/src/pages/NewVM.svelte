@@ -258,7 +258,7 @@
               <option value="">None</option>
               {#each opts.isos as iso}<option value={iso.path}>{iso.name} ({bytes(iso.size, 1)})</option>{/each}
             </select>
-            <span class="hint">{opts.isos.length ? `From ${opts.isosDir}.` : `No ISOs found in ${opts.isosDir}. Put some there, or change the folder in Settings → Stacks and VMs.`}</span>
+            <span class="hint">{opts.isos.length ? `From ${opts.isosDir}.` : `No ISOs found in ${opts.isosDir}. Put some there, or change the folder in VMs → Settings.`}</span>
           </label>
           {#if form.os === 'windows'}
             <label class="field"><span>VirtIO drivers ISO (optional)</span>

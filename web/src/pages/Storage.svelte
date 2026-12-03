@@ -1,4 +1,7 @@
 <script>
+  // Storage: the array at a glance (Overview), the jobs that look after it,
+  // each with its schedule and options (Jobs), and how the disks are looked
+  // after (Settings). What's running shows above all three.
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { toast, confirm, session } from '../lib/state.svelte.js';
@@ -8,6 +11,29 @@
   import Menu from '../components/Menu.svelte';
   import Pager, { pageOf } from '../components/Pager.svelte';
   import ArrayDevices from '../components/ArrayDevices.svelte';
+  import StorageJobs from '../components/StorageJobs.svelte';
+  import StorageSettings from '../components/StorageSettings.svelte';
+
+  let { tab = '' } = $props();
+  const tabs = [
+    { id: 'overview', label: 'Overview', icon: 'disk' },
+    { id: 'jobs', label: 'Jobs', icon: 'clock' },
+    { id: 'settings', label: 'Settings', icon: 'settings' },
+  ];
+  const current = $derived(tabs.some((t) => t.id === tab) ? tab : 'overview');
+  const tabHref = (id) => (id === 'overview' ? '/storage' : `/storage/${id}`);
+
+  // When each job runs (Jobs and Settings).
+  let sched = $state(null);
+  async function loadSched() {
+    sched = await api.get('/host/schedules').catch(() => sched);
+  }
+  $effect(() => {
+    if (current === 'overview') return;
+    loadSched();
+    const t = setInterval(loadSched, 30000);
+    return () => clearInterval(t);
+  });
 
   let st = $state(null);
   let error = $state('');
@@ -69,15 +95,6 @@
     });
     if (r) act({ action: 'array-stop', confirm: 'STOP', force: !!r.force }, 'array-stop');
   }
-  async function power(action) {
-    const word = action === 'reboot' ? 'REBOOT' : 'SHUTDOWN';
-    const ok = await confirm({
-      title: action === 'reboot' ? 'Reboot the server?' : 'Shut the server down?',
-      message: `Containers, VMs and Samba are stopped cleanly first.${action === 'shutdown' ? ' You\'ll need the power button or IPMI to turn it back on.' : ' Homestack will be back in a few minutes.'}`,
-      confirmLabel: action === 'reboot' ? 'Reboot' : 'Shut down', danger: true, typeToConfirm: word,
-    });
-    if (ok) act({ action, confirm: word }, action);
-  }
   async function sync(force = false) {
     if (force) {
       const ok = await confirm({ title: 'Sync anyway?', message: `${lastProblem}\n\nOnly do this if you meant to delete or change them. Once synced, parity can no longer bring back the old files.`, confirmLabel: 'Sync anyway', danger: true, typeToConfirm: 'SYNC' });
@@ -98,6 +115,8 @@
     { label: 'Until I resume it', hint: 'Until then the mover and scheduled parity jobs don\'t run', onclick: () => pauseFor(0) },
   ];
   const lastTrim = $derived(st?.jobs.find((j) => j.action === 'trim'));
+  // Runs reload when a job starts or finishes.
+  const jobKey = $derived(`${st?.running?.id || ''}|${st?.jobs?.[0]?.id || ''}|${st?.mover?.finished || ''}`);
   function etaText(sec) {
     if (sec < 60) return 'under a minute';
     const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
@@ -139,17 +158,12 @@
     }
   }
   // Reload when the tab changes, and when a job starts or finishes.
-  const jobKey = $derived(`${st?.running?.id || ''}|${st?.jobs?.[0]?.id || ''}|${st?.mover?.finished || ''}`);
   $effect(() => {
     jobKey;
     if (st && runKind !== 'jobs') loadRuns();
   });
-  // Parity details: the settings the jobs use (Settings → Storage).
-  let parityInfo = $state(null);
-  async function showParity() {
-    parityInfo = {};
-    parityInfo = await api.get('/host/parity').catch(() => ({}));
-  }
+  // Parity details: what SnapRAID's status says.
+  let parityInfo = $state(false);
 
   async function showRun(r) {
     logJob = { title: `${runKinds.find((k) => k[0] === r.action)?.[1]} · ${dateTime(r.started)}` };
@@ -169,7 +183,7 @@
   <div class="page-header">
     <div>
       <h1>Storage</h1>
-      <p class="sub">{st ? `${st.host} · array ${arrayState} · agent v${st.version}` : ' '}{st?.array?.busy ? ` · busy: ${st.array.busy}` : ''}</p>
+      <p class="sub">{st ? `${st.host} · the array is ${arrayState}` : ' '}{st?.array?.busy ? ` · busy: ${st.array.busy}` : ''}</p>
     </div>
     {#if st}
       <div class="row wrap">
@@ -178,8 +192,6 @@
         {:else}
           <button class="primary" onclick={() => act({ action: 'array-start' }, 'array-start')} disabled={!!busy || !!running}><Icon name="play" size={15} /> Start array</button>
         {/if}
-        <button onclick={() => power('reboot')} disabled={!!busy || !!running}><Icon name="restart" size={15} /> Reboot</button>
-        <button class="danger" onclick={() => power('shutdown')} disabled={!!busy || !!running}><Icon name="power" size={15} /> Shut down</button>
       </div>
     {/if}
   </div>
@@ -243,6 +255,13 @@
       </section>
     {/if}
 
+    <nav class="tabs">
+      {#each tabs as t}
+        <a href={tabHref(t.id)} class:active={current === t.id}><Icon name={t.icon} size={15} /> {t.label}</a>
+      {/each}
+    </nav>
+
+    {#if current === 'overview'}
     <section class="summary">
       <div class="card tile">
         <div class="label"><Icon name="database" size={15} /> Array</div>
@@ -257,7 +276,6 @@
           <div class="meter {level(pct(st.cache.used, st.cache.size))}"><div style="width:{pct(st.cache.used, st.cache.size)}%"></div></div>
           <div class="foot">{bytes(st.cache.avail, 0)} free · {st.cache.fstype}{diskFor('cache')?.temp ? ` · ${diskFor('cache').temp}°C` : ''}</div>
           {#if lastTrim?.finished}<div class="foot" title={lastTrim.detail}>TRIM {ago(lastTrim.finished)}{lastTrim.state === 'ok' ? '' : ` · ${lastTrim.state}`}</div>{/if}
-          <div class="row btns"><button class="sm" onclick={() => act({ action: 'trim' })} disabled={!!busy || !!running} title="Tells every SSD with a mounted filesystem, and each ZFS pool on SSDs, which blocks are free, so they stay fast. The log is in History."><Icon name="scissors" size={13} /> TRIM now</button></div>
         </div>
       {/if}
       <div class="card tile parity">
@@ -283,41 +301,14 @@
         {/if}
         {#if st.parity.configured}
           {#if lastProblem && !st.parity.syncing}<div class="foot amber-t" title={lastProblem}>Last sync: {lastProblem}</div>{/if}
-          <div class="row btns">
-            <button class="sm primary" onclick={() => sync(false)} disabled={!!busy || !!running || brokenSlots.length > 0 || !!st.hold}><Icon name="refresh" size={13} /> Sync now</button>
-            {#if skipped && !st.parity.syncing}<button class="sm danger" onclick={() => sync(true)} disabled={!!busy || !!running || brokenSlots.length > 0 || !!st.hold}>Sync anyway</button>{/if}
-            <button class="sm" onclick={() => act({ action: 'parity-check' })} disabled={!!busy || !!running || !st.parity.synced || brokenSlots.length > 0 || !!st.hold}><Icon name="check" size={13} /> Check</button>
-            <button class="sm ghost" onclick={showParity}>Details</button>
-          </div>
-          <div class="foot"><a href="/storage/differences">Differences</a> · <a href="/storage/recovery">Recovery</a>{#if skipped && !st.parity.syncing} · <a href="/storage/differences">see what the sync would drop</a>{/if}</div>
+          <div class="foot"><a href="/storage/jobs">Sync and check</a> · <a href="/storage/differences">Differences</a> · <a href="/storage/recovery">Recovery</a> · <button class="linkish" onclick={() => (parityInfo = true)}>Status</button></div>
         {/if}
       </div>
-      <div class="card tile">
-        <div class="label"><Icon name="upgrade" size={15} /> Mover</div>
-        {#if st.mover}
-          <div class="value small-v {st.mover.ok ? '' : 'red-t'}">{st.mover.ok ? 'Last run OK' : 'Last run failed'}</div>
-          <div class="foot" title={st.mover.summary}>{ago(st.mover.finished)} · {st.mover.summary}</div>
-        {:else}
-          <div class="value small-v">Not run yet</div><div class="foot">Set when it runs on <a href="/schedules">Schedules</a>.</div>
-        {/if}
-        <div class="row btns"><button class="sm" onclick={() => act({ action: 'mover' })} disabled={!!busy || !!running || arrayState !== 'started' || !!st.hold}><Icon name="play" size={13} /> Run now</button></div>
-      </div>
-      {#if st.ups}
-        {@const u = st.ups}
-        <div class="card tile">
-          <div class="label"><Icon name="power" size={15} /> <a href="/ups">UPS</a></div>
-          {#if u.error}
-            <div class="value small-v amber-t">No contact</div><div class="foot">{u.error}</div>
-          {:else}
-            <div class="value small-v {u.onBattery ? 'red-t' : 'green-t'}">{u.onBattery ? 'On battery' : 'On mains'}{#if u.lowBattery} · low{/if}</div>
-            {#if u.charge != null}<div class="meter {u.charge < 40 ? 'red' : u.charge < 70 ? 'amber' : ''}"><div style="width:{u.charge}%"></div></div>{/if}
-            <div class="foot">{u.charge != null ? `${Math.round(u.charge)}%` : ''}{u.runtime != null ? ` · ${Math.round(u.runtime / 60)} min runtime` : ''}{u.load != null ? ` · ${Math.round(u.load)}% load` : ''}{u.power != null ? ` (${Math.round(u.power)} W)` : ''}</div>
-          {/if}
-        </div>
-      {/if}
     </section>
 
     <div class="devices"><ArrayDevices disks={st.disks} pools={st.pools} cacheFS={st.cache} act={(b) => act(b)} busy={!!busy || !!running} refreshKey={`${st.replace?.state}|${st.replace?.step}|${st.running?.id}`} /></div>
+    {:else if current === 'jobs'}
+    <StorageJobs {st} {sched} onsched={(v) => (sched = v)} act={(b) => act(b)} blocked={!!busy || !!running} {sync} {lastProblem} {skipped} {showRun} {jobKey} />
 
     <section class="card">
       <div class="card-header wrap">
@@ -368,23 +359,20 @@
         <div class="card-body dim small">No runs logged yet. Each run keeps its own log here once the updated scripts are installed (<code>deploy/debian/agent/install.sh</code>).</div>
       {/if}
     </section>
+    {:else}
+    <StorageSettings {sched} onsched={(v) => (sched = v)} />
+    {/if}
   {/if}
 </div>
 
 {#if parityInfo && st}
-  {@const pv = parityInfo.values}
-  <Modal title="Parity" width={640} onclose={() => (parityInfo = null)}>
+  <Modal title="Parity status" width={640} onclose={() => (parityInfo = false)}>
     <div class="stack-v">
       <dl class="kv">
         <dt>Last complete sync</dt><dd>{st.parity.lastSync ? `${dateTime(st.parity.lastSync)} (${ago(st.parity.lastSync)})` : 'Never'}</dd>
         <dt>Last check</dt><dd>{st.parity.lastCheck ? `${dateTime(st.parity.lastCheck.finished)} · ${st.parity.lastCheck.ok ? 'OK' : 'failed'}` : 'Never'}</dd>
-        {#if pv}
-          <dt>Each check</dt><dd>Reads {pv.SNAPRAID_SCRUB_PERCENT}% of the array, from blocks {pv.SNAPRAID_SCRUB_AGE ? `not checked for ${pv.SNAPRAID_SCRUB_AGE} day${pv.SNAPRAID_SCRUB_AGE === 1 ? '' : 's'}` : 'of any age'}, oldest first</dd>
-          <dt>A sync waits</dt><dd>When more than {pv.SNAPRAID_DELETE_LIMIT} files were deleted, or {pv.SNAPRAID_UPDATE_LIMIT} modified, since the last one</dd>
-        {/if}
         {#if st.parity.version}<dt>SnapRAID</dt><dd>{st.parity.version.replace(/ by .*$/, '')}</dd>{/if}
       </dl>
-      <p class="small"><a href="/settings/storage">Change these in Settings → Storage</a>. When the sync and check run is on <a href="/schedules">Schedules</a>.</p>
       {#if st.parity.summary.length}
         <div>
           <div class="what">Status{st.parity.checked ? `, as of ${ago(st.parity.checked)}` : ''}</div>
@@ -428,6 +416,8 @@
   .foot { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
   .btns { margin-top: 2px; flex-wrap: wrap; }
   .section { font-size: 15px; margin: 0; }
+  .linkish { all: unset; color: var(--accent-text); cursor: pointer; }
+  .linkish:hover { text-decoration: underline; }
   .replink { text-decoration: none; }
   .replink:hover { text-decoration: none; filter: brightness(0.97); }
   .note.info { background: var(--surface-2); color: var(--text-2); }
@@ -456,6 +446,5 @@
   .card-header.wrap { flex-wrap: wrap; }
   .tiny { height: 19px; font-size: 11px; margin-left: 8px; }
   .log { margin: 0; max-height: 60vh; overflow: auto; font-size: 12px; background: var(--surface-2); padding: 12px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  button.danger { color: var(--red-text); }
   @media (max-width: 640px) { .summary { grid-template-columns: 1fr; } }
 </style>

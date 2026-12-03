@@ -109,13 +109,15 @@ func (u *updateChecker) imageRefs(ctx context.Context, onlyStack string) []strin
 		return refs
 	}
 	for _, c := range cs {
+		// By the name it was created from, also once a newer image is pulled.
+		ref, _ := u.s.imageRef(c)
 		// Skip containers started from an image ID or digest.
-		if strings.HasPrefix(c.Image, "sha256:") || strings.Contains(c.Image, "@") {
+		if strings.HasPrefix(ref, "sha256:") || strings.Contains(ref, "@") {
 			continue
 		}
-		if !seen[c.Image] {
-			seen[c.Image] = true
-			refs = append(refs, c.Image)
+		if !seen[ref] {
+			seen[ref] = true
+			refs = append(refs, ref)
 		}
 	}
 	return refs

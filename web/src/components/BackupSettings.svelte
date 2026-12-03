@@ -1,6 +1,6 @@
 <script>
-  // Settings → Backups: the passphrase, where backups go, the nightly
-  // schedule, the saved ones (download or restore) and restoring a file.
+  // Settings → Backups: the passphrase, where backups go, when they're made,
+  // the saved ones (download or restore) and restoring a file.
   // The host agent makes them; see internal/agent/backup.go.
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
@@ -9,6 +9,7 @@
   import Icon from '../lib/Icon.svelte';
   import Modal from './Modal.svelte';
   import RestoreBackup from './RestoreBackup.svelte';
+  import ScheduleEditor from './ScheduleEditor.svelte';
 
   let v = $state(null);
   let agentError = $state('');
@@ -65,12 +66,7 @@
     toast(`Saved ${r.file.name}`, 'success', 4000);
     if (download) location.href = fileUrl(r.file.name);
   });
-  const nightly = (on) => run('nightly', async () => {
-    await api.put('/host/schedules', { schedules: [{ ...sched.schedule, id: 'backup', enabled: on }] });
-    await load();
-  });
   const fileUrl = (n) => `/api/backups/file?name=${encodeURIComponent(n)}`;
-  const at = (s) => `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`;
 </script>
 
 {#if agentError}
@@ -91,17 +87,8 @@
       <dl class="kv">
         <dt>Passphrase</dt>
         <dd>{#if v.ready}<span class="ok"><Icon name="check" size={14} /> Set</span>{:else}<span class="warn">Not set: nothing can be backed up yet</span>{/if}</dd>
-        <dt>Every night</dt>
-        <dd>
-          {#if !sched}<span class="dim">–</span>
-          {:else if sched.schedule.enabled}<span class="ok"><Icon name="check" size={14} /> At {at(sched.schedule)}</span>{#if sched.next}<span class="dim"> · next {ago(sched.next)}</span>{/if}
-            <button class="sm ghost" onclick={() => nightly(false)} disabled={!!busy}>Turn off</button>
-          {:else}<span class="warn">Off</span>
-            <button class="sm" onclick={() => nightly(true)} disabled={!!busy || !!sched.blocked} title={sched.blocked || ''}>Turn on, at {at(sched.schedule)}</button>
-            {#if sched.blocked}<span class="dim small">{sched.blocked}</span>{/if}
-          {/if}
-          <a class="small" href="/schedules">Change the time</a>
-        </dd>
+        <dt>When</dt>
+        <dd>{#if sched}<ScheduleEditor task={sched} label="Made" onsaved={(view) => (sched = view.tasks.find((t) => t.id === 'backup') || sched)} />{:else}<span class="dim">–</span>{/if}</dd>
         <dt>Last backup</dt>
         <dd>{#if v.last}<span class={v.last.ok ? '' : 'bad'}>{v.last.summary}</span> <span class="dim">{ago(v.last.finished)}</span>{:else}<span class="dim">None yet</span>{/if}</dd>
       </dl>

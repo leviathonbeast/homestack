@@ -171,6 +171,7 @@ func serve(statePath, stacksDir, port string) {
 	}
 
 	cfg := server.Config{
+		DataDir:        filepath.Dir(statePath),
 		Port:           port,
 		TrustedProxies: trusted,
 		SecureCookie:   os.Getenv("HOMESTACK_SECURE_COOKIE") == "true",
@@ -256,7 +257,8 @@ func healthcheck(statePath, stacksDir, port string) {
 }
 
 // notifyCmd lets the server's own scripts (ZFS, SMART, disk space, the mover)
-// post to the same Discord channel, using the webhook saved in the UI.
+// post to the same Discord channel, using the webhook saved in the UI. Each
+// message is also left for Homestack's notification centre, sent or not.
 func notifyCmd(statePath string, args []string) {
 	fs := flag.NewFlagSet("notify", flag.ExitOnError)
 	level := fs.String("level", "info", "info, success, warning or error")
@@ -291,13 +293,26 @@ func notifyCmd(statePath string, args []string) {
 		os.Exit(1)
 	}
 	cfg := store.Notifications().NotifyConfig()
-	if !cfg.Active() || !cfg.EventEnabled(*event) {
-		return // notifications are off: nothing to do, and not an error
-	}
 	m := notify.Message{Event: *event, Level: notify.ParseLevel(*level), Title: *title, Body: msg}
+	posted := notify.Posted{Time: time.Now(), Event: m.Event, Level: m.Level, Title: m.Title, Body: m.Body}
+	leave := func() {
+		if err := notify.Leave(filepath.Dir(statePath), posted); err != nil {
+			fmt.Fprintln(os.Stderr, "homestack notify: couldn't add it to the notification centre:", err)
+		}
+	}
+	if !cfg.Active() || !cfg.EventEnabled(*event) {
+		leave() // not sent anywhere, and not an error
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if _, err := notify.DeliverNow(ctx, cfg, m); err != nil {
+	via, err := notify.DeliverNow(ctx, cfg, m)
+	posted.Via = via
+	if err != nil {
+		posted.Error = err.Error()
+	}
+	leave()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "homestack notify:", err)
 		os.Exit(1)
 	}

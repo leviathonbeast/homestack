@@ -8,8 +8,12 @@ export const session = $state({
   username: '',
   version: '',
   source: '', // where this build's source code is (Homestack is AGPL)
-  appHost: '', // replaces [HOST] in app links (Settings → Stacks and VMs)
+  appHost: '', // replaces [HOST] in app links (Stacks → Settings)
 });
+
+// The notification centre: how many are unread (from the live events),
+// whether it's open, and a tick for every change, to reload while open.
+export const inbox = $state({ unread: 0, open: false, tick: 0 });
 
 // Optional features the server can offer (VMs need libvirt on the host).
 export const features = $state({ vms: false, vmsChecked: false, host: false });
@@ -61,8 +65,21 @@ export function bumpLive() {
 // ---------- Jobs (stack actions, pulls) ----------
 
 // Jobs keep running while you move around the app; the console panel shows them.
-export const jobs = $state({ list: [], open: false });
+// `hover` is set while the pointer is over the panel.
+export const jobs = $state({ list: [], open: false, hover: false });
 let jobId = 0;
+
+// A job that worked leaves the panel by itself a few seconds after it ends
+// (its toast says it worked), but not while the pointer is over the panel,
+// so output being read stays. One that failed stays until it's closed, so
+// the error is seen.
+function closeLater(ref, ms = 6000) {
+  setTimeout(() => {
+    if (jobs.hover) return closeLater(ref, 2000);
+    const i = jobs.list.indexOf(ref);
+    if (i >= 0) jobs.list.splice(i, 1);
+  }, ms);
+}
 
 export async function runJob(title, method, path, body) {
   const job = { id: ++jobId, title, lines: [], status: 'running', error: '', started: Date.now() };
@@ -76,8 +93,10 @@ export async function runJob(title, method, path, body) {
   });
   ref.status = res.ok ? 'ok' : 'error';
   ref.error = res.error || '';
-  if (res.ok) toast(`${title}: done`, 'success');
-  else toast(`${title}: ${res.error}`, 'error', 8000);
+  if (res.ok) {
+    toast(`${title}: done`, 'success');
+    closeLater(ref);
+  } else toast(`${title}: ${res.error}`, 'error', 8000);
   bumpLive();
   return res;
 }

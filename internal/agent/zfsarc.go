@@ -32,7 +32,7 @@ const (
 	oldARCComment = "# ZFS cache (ARC) limit, set from Homestack's Storage page" // up to v0.15.2
 )
 
-// ARCView is what Settings > Storage shows.
+// ARCView is what Storage → Settings shows.
 type ARCView struct {
 	Available bool    `json:"available"`
 	Size      uint64  `json:"size"`     // in use now

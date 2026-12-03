@@ -291,7 +291,7 @@
             <div class="card-header"><h2>Spin-ups</h2><span class="dim small hide-sm">The last week. Each start wears a hard disk a little.</span></div>
             {#if wakes.length}
               <div class="card-body small {wakesDay >= 24 ? 'amber-t' : ''}">
-                {wakesDay} in the last 24 hours, {wakes.length} this week.{#if wakesDay >= 24}{' '}Hard disks are rated for about 50,000 starts (some 27 a day over 5 years): a longer spin-down delay (Settings → Storage) would save most of these.{/if}
+                {wakesDay} in the last 24 hours, {wakes.length} this week.{#if wakesDay >= 24}{' '}Hard disks are rated for about 50,000 starts (some 27 a day over 5 years): a longer spin-down delay (<a href="/storage/settings">Storage → Settings</a>) would save most of these.{/if}
               </div>
               <div class="table-wrap">
                 <table class="table"><tbody>

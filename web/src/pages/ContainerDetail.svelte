@@ -94,7 +94,7 @@
         <div class="row wrap" style="gap:10px">
           <h1>{c?.name || id}</h1>
           {#if c}<span class="badge {stateColor(c.state, c.health)}">{containerStateLabel(c.state)}{c.health ? ` · ${c.health}` : ''}</span>{/if}
-          {#if c?.updateAvailable}<span class="badge amber">Update available</span>{/if}
+          {#if c?.updateAvailable}<span class="badge amber">Update available</span>{:else if c?.pulled}<span class="badge accent" title="Apply its stack to recreate it on the new image">New image pulled</span>{/if}
         </div>
         {#if ins}<p class="sub"><span class="mono">{ins.Config.Image}</span> · {shortId(ins.Id)}</p>{/if}
       </div>

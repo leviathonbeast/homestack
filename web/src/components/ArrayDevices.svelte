@@ -118,7 +118,7 @@
   const failTone = (d) => (d.failProb >= 0.5 ? 'red-t' : d.failBy ? 'amber-t' : '');
   const failAttr = { 5: 'reallocated sectors', 187: 'uncorrectable errors', 188: 'command timeouts', 197: 'sectors waiting to be reallocated', 198: 'uncorrectable sectors' };
   const failHint = (d) => `SnapRAID's estimate of the chance this disk fails in the next year, from Backblaze's records of disks with the same SMART counts. About 4% is a healthy hard disk's.${d.failBy ? ` This one's is higher because of its ${failAttr[d.failBy]}.` : ''}`;
-  const spinHint = (n) => `Spun up ${n} time${n === 1 ? '' : 's'} in the last 24 hours. Each start wears a hard disk's motor and heads a little: most are rated for about 50,000, some 27 a day over 5 years.${n >= 24 ? ' A longer spin-down delay (Settings → Storage) would save most of these.' : ''}`;
+  const spinHint = (n) => `Spun up ${n} time${n === 1 ? '' : 's'} in the last 24 hours. Each start wears a hard disk's motor and heads a little: most are rated for about 50,000, some 27 a day over 5 years.${n >= 24 ? ' A longer spin-down delay (Storage → Settings) would save most of these.' : ''}`;
   const spinners = $derived(disks.filter(spinnable));
   const awake = $derived(spinners.filter((d) => !d.asleep).length);
   const risk = $derived(v?.risk);

@@ -152,7 +152,7 @@
     {/if}
   </div>
 
-  {#if data}<p class="dim tip">Template images are kept in <code>{data.dir}</code>. Change the folder in <a href="/settings">Settings</a> → Stacks and VMs.</p>{/if}
+  {#if data}<p class="dim tip">Template images are kept in <code>{data.dir}</code>. Change the folder in <a href="/vms">VMs</a> → Settings.</p>{/if}
 </div>
 
 {#if adding}

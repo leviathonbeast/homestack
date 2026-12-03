@@ -25,7 +25,7 @@ pw=$(sed -n 's/^[[:space:]]*password = //p' /etc/nut/upsd.users 2>/dev/null | he
 echo 'MODE=standalone' > /etc/nut/nut.conf
 sed -e "s/@LOW_CHARGE@/$UPS_LOW_CHARGE/" -e "s/@LOW_RUNTIME@/$UPS_LOW_RUNTIME/" "$D/ups.conf.in" > /etc/nut/ups.conf
 printf 'LISTEN 127.0.0.1 3493\nLISTEN ::1 3493\n' > /etc/nut/upsd.conf
-# Homestack's own NUT user, for its UPS page: it may change the UPS's
+# Homestack's own NUT user, for its Power page: it may change the UPS's
 # settings and run its tests and beeper commands, nothing else (no shutdown
 # or load commands). The agent offers the same list (upsCommands in
 # internal/agent/upspage.go; a test checks they match). Its password is

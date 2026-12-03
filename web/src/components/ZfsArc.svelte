@@ -1,5 +1,5 @@
 <script>
-  // The ZFS cache (ARC) limit, in Settings > Storage. ZFS fills spare RAM with
+  // The ZFS cache (ARC) limit, in Storage → Settings. ZFS fills spare RAM with
   // recently read data and gives it back when programs need memory, but
   // slowly; since OpenZFS 2.3 it may take all but 1 GB. A limit keeps room
   // for VMs and containers.

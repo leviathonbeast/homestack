@@ -43,28 +43,28 @@ type taskDef struct {
 }
 
 var scheduleTasks = []taskDef{
-	{ID: "disk-temp", Title: "Disk temperature check", Desc: "Warns on Discord when a disk runs hot. Sleeping disks aren't woken.",
+	{ID: "disk-temp", Title: "Disk temperature check", Desc: "Warns when a disk runs hot. Sleeping disks aren't woken to check.",
 		Command: "disk-temp-check", AllowMinutes: true,
 		Default: Schedule{Enabled: true, Every: "minutes", Interval: 10}},
-	{ID: "space", Title: "Disk space check", Desc: "Warns when a disk, pool or the cache is over 90% full, or a pool is unhealthy.",
+	{ID: "space", Title: "Disk space check", Desc: "Warns when a disk, a pool or the cache is over 90% full, or a pool is unhealthy.",
 		Command: "space-check", AllowMinutes: true,
 		Default: Schedule{Enabled: true, Every: "hourly", Minute: 17}},
-	{ID: "smart", Title: "SMART check", Desc: "Reports new reallocated or pending sectors, cable errors and SSD wear, in plain English.",
+	{ID: "smart", Title: "SMART check", Desc: "Reports new reallocated or pending sectors, cable errors and SSD wear, in plain words.",
 		Command: "smart-check",
 		Default: Schedule{Enabled: true, Every: "hourly", Minute: 37}},
-	{ID: "mover", Title: "Mover", Desc: "Moves files older than the set age from the cache to the array, then posts a summary.",
+	{ID: "mover", Title: "Mover", Desc: "Moves files older than the age below from the cache to the array, for the shares set to move, then posts a summary.",
 		Command: "mover", Action: "mover",
 		Default: Schedule{Enabled: true, Every: "daily", Hour: 3}},
-	{ID: "parity-sync", Title: "Parity sync", Desc: "Updates SnapRAID parity. Skipped if a disk is missing, a pool is unhealthy, or more than 500 files were deleted.",
+	{ID: "parity-sync", Title: "Parity sync", Desc: "Adds the array's changes to parity, so they can be rebuilt if a disk dies. It waits for you instead when a disk is missing, a pool is unhealthy, or more files than the limits below were deleted or changed.",
 		Command: "snapraid-job sync", NeedsParity: true, Action: "parity-sync",
 		Default: Schedule{Every: "daily", Hour: 4, Minute: 30}},
-	{ID: "parity-check", Title: "Parity check", Desc: "Checks part of the array against parity (8% a run), so everything is checked about every three months.",
+	{ID: "parity-check", Title: "Parity check", Desc: "Reads part of the array and checks it against parity, oldest-checked first, to catch silent damage early.",
 		Command: "snapraid-job scrub", NeedsParity: true, Action: "parity-check",
 		Default: Schedule{Every: "weekly", Hour: 6, Weekdays: []int{0}}},
-	{ID: "parity-status", Title: "Parity status", Desc: "Homestack reads SnapRAID's status as each sync, check and heal finishes, while the disks still spin, and alerts if silent errors were found. This catches SnapRAID run by hand: it reads the status again only when SnapRAID has saved its content file since, from a copy on the boot or cache disk, so it never wakes a sleeping disk.",
+	{ID: "parity-status", Title: "Parity status", Desc: "After you run SnapRAID by hand, reads its status again and alerts if it found errors. It reads a copy kept off the data disks, so it never wakes a sleeping disk. Homestack's own syncs and checks are read as they finish.",
 		Command: "snapraid-job status", NeedsParity: true, Action: "parity-status", AllowMinutes: true,
 		Default: Schedule{Enabled: true, Every: "minutes", Interval: 30}},
-	{ID: "backup", Title: "Backup", Desc: "Saves Homestack's and the server's settings, encrypted, to the backups folder (Settings → Backups), keeping the newest. Alerts if it fails.",
+	{ID: "backup", Title: "Backup", Desc: "Saves Homestack's and the server's settings, encrypted, to the backups folder, keeping the newest. Alerts if it fails.",
 		Command: "homestack-backup", Action: "backup",
 		Default: Schedule{Every: "daily", Hour: 2, Minute: 15}},
 }
@@ -87,7 +87,9 @@ func (a *Agent) cronFile() string {
 
 func (a *Agent) schedulesPath() string { return filepath.Join(a.opt.StateDir, "schedules.json") }
 
-const cronHeader = "# Managed by Homestack (Schedules page). Changes made here are overwritten."
+// cronHeader starts the cron file; install.sh and the view know Homestack's
+// own file by its first words.
+const cronHeader = "# Managed by Homestack (each job's card in Storage → Jobs, Storage → Settings, Settings → Backups). Changes made here are overwritten."
 
 // loadSchedules reads schedules.json, or on first use imports the cron file
 // that deploy/debian/notify/install.sh put there, so nothing changes until
@@ -298,7 +300,7 @@ func (s *Schedule) validate(t *taskDef) error {
 	return nil
 }
 
-// TaskView is one row on the Schedules page.
+// TaskView is one scheduled task, as its schedule editor shows it.
 type TaskView struct {
 	ID        string     `json:"id"`
 	Title     string     `json:"title"`
@@ -352,7 +354,7 @@ func (a *Agent) schedulesView() schedulesView {
 	v := schedulesView{File: a.cronFile(), Warnings: []string{}}
 	v.Timezone, _ = now.Zone()
 	if b, err := os.ReadFile(a.cronFile()); err == nil {
-		v.Managed = strings.Contains(string(b), cronHeader)
+		v.Managed = strings.HasPrefix(string(b), "# Managed by Homestack")
 	}
 	for i := range scheduleTasks {
 		t := &scheduleTasks[i]
@@ -444,16 +446,16 @@ func wearWarnings(jobs []nightJob, delay time.Duration) []string {
 		if a.s.Every == "weekly" || b.s.Every == "weekly" {
 			when = " on the days both run"
 		}
-		first := fmt.Sprintf("%s starts at %s", a.title, clock(night(a.s)))
+		first := fmt.Sprintf("%s (%s)", a.title, clock(night(a.s)))
 		if a.took > 0 {
-			first = fmt.Sprintf("%s was done by %s last time", a.title, clock(end))
+			first = fmt.Sprintf("%s (done by %s last time)", a.title, clock(end))
 		}
-		fix := fmt.Sprintf("Start %s soon after %s is usually done.", b.title, a.title)
+		fix := fmt.Sprintf("Run them back to back: start %s soon after %s is done, e.g. at %s.", b.title, a.title, clock(end+5))
 		if b.waits {
-			fix = fmt.Sprintf("Start %s a few minutes after %s instead: it waits for %s to finish (up to 6 hours), then runs while the disks still spin.", b.title, a.title, a.title)
+			fix = fmt.Sprintf("Run them back to back: start %s a few minutes after %s, e.g. at %s. It waits for %s to finish.", b.title, a.title, clock(night(a.s)+5), a.title)
 		}
-		w = append(w, fmt.Sprintf("%s and %s starts at %s%s: %d minutes later, longer than the %d-minute spin-down delay, so the disks spin down in between and up again. Each start wears a hard disk a little. %s",
-			first, b.title, clock(night(b.s)), when, gap, int(delay/time.Minute), fix))
+		w = append(w, fmt.Sprintf("%s and %s (%s) are %d minutes apart%s. The disks sleep after %d idle minutes, so they spin down in between and up again: an extra start for each disk. %s",
+			first, b.title, clock(night(b.s)), gap, when, int(delay/time.Minute), fix))
 	}
 	return w
 }

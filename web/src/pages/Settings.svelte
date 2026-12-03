@@ -1,30 +1,28 @@
 <script>
+  // Settings for Homestack itself: who can reach it, your account, where its
+  // alerts go, its backups, and its checks. Everything else is set with the
+  // thing it controls: the storage jobs in Storage → Jobs, the disks in
+  // Storage → Settings, the stacks folder on Stacks, VM folders on VMs.
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
-  import { session, toast, confirm, applyTheme, theme, features } from '../lib/state.svelte.js';
+  import { session, toast, confirm, applyTheme, theme } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { ago, dateTime, sourceUrl } from '../lib/format.js';
   import Icon from '../lib/Icon.svelte';
   import Modal from '../components/Modal.svelte';
   import NotificationSettings from '../components/NotificationSettings.svelte';
-  import ZfsArc from '../components/ZfsArc.svelte';
-  import StorageLayout from '../components/StorageLayout.svelte';
-  import ParitySettings from '../components/ParitySettings.svelte';
-  import SpinDown from '../components/SpinDown.svelte';
   import BackupSettings from '../components/BackupSettings.svelte';
 
-  let { section = 'access' } = $props();
+  let { section: asked = 'access' } = $props();
+  const section = $derived(['access', 'account', 'notifications', 'backups', 'about'].includes(asked) ? asked : 'access');
 
-  const sections = $derived([
+  const sections = [
     { id: 'access', label: 'Access', icon: 'shield', desc: 'Who can reach Homestack' },
-    { id: 'stacks', label: 'Stacks and VMs', icon: 'layers', desc: 'Folders, app links, updates' },
-    features.host ? { id: 'storage', label: 'Storage', icon: 'disk', desc: 'Mover, parity, spin down, paths' } : null,
-    { id: 'backups', label: 'Backups', icon: 'archive', desc: 'Download and restore' },
+    { id: 'account', label: 'Account', icon: 'user', desc: 'Password, devices, theme' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', desc: 'Alerts to Discord and ntfy' },
-    { id: 'account', label: 'Account', icon: 'user', desc: 'Username, password, devices' },
-    { id: 'appearance', label: 'Appearance', icon: 'palette', desc: 'Theme' },
+    { id: 'backups', label: 'Backups', icon: 'archive', desc: 'Settings saved off the server' },
     { id: 'about', label: 'System', icon: 'info', desc: 'Checks, version, recovery' },
-  ].filter(Boolean));
+  ];
 
   let general = $state(null);
   async function loadGeneral() {
@@ -129,82 +127,6 @@
     setTimeout(() => loadAccess().catch(() => {}), 800);
   }
   const kindLabel = { lan: 'LAN', vpn: 'VPN', docker: 'Docker', loopback: 'This machine', other: '' };
-
-  // ---------- Stacks ----------
-  let stacksDir = $state('');
-  let vmDomainsDir = $state('');
-  let vmIsosDir = $state('');
-  let vmTemplatesDir = $state('');
-  $effect(() => {
-    if (general) {
-      stacksDir = general.stacksDir;
-      vmDomainsDir = general.vmDomainsDir;
-      vmIsosDir = general.vmIsosDir;
-      vmTemplatesDir = general.vmTemplatesDir;
-    }
-  });
-  let updInfo = $state(null);
-  $effect(() => {
-    if (section === 'stacks') api.get('/updates').then((u) => (updInfo = u)).catch(() => {});
-  });
-
-  // App links: the address that replaces [HOST]. The server's own addresses
-  // are offered as suggestions.
-  let appHost = $state('');
-  let hostAddrs = $state([]);
-  $effect(() => {
-    if (general) appHost = general.appHost || '';
-  });
-  $effect(() => {
-    if (section !== 'stacks') return;
-    api.get('/settings/access')
-      .then((a) => (hostAddrs = a.interfaces.filter((i) => i.kind === 'lan' || i.kind === 'vpn').flatMap((i) => i.addrs.map((addr) => ({ addr, name: i.name })))))
-      .catch(() => {});
-  });
-  async function saveAppHost(e) {
-    e.preventDefault();
-    if (await saveGeneral({ appHost: appHost.trim() }, appHost.trim() ? 'App links now use ' + appHost.trim() : 'App links use the address you opened Homestack on')) {
-      session.appHost = general.appHost || '';
-    }
-  }
-
-  // ---------- Storage (host agent) ----------
-  let mover = $state(null);
-  let moverAge = $state({ n: 24, unit: 60 });
-  function splitAge(min) {
-    const unit = min % 1440 === 0 ? 1440 : min % 60 === 0 ? 60 : 1;
-    return { n: min / unit, unit };
-  }
-  async function loadMover() {
-    try {
-      mover = await api.get('/host/mover');
-      moverAge = splitAge(mover.ageMinutes);
-    } catch (e) {
-      toast(e.message, 'error');
-    }
-  }
-  $effect(() => {
-    if (section === 'storage') loadMover();
-  });
-  const moverMinutes = $derived(Math.round(+moverAge.n * moverAge.unit));
-  function ageText(min) {
-    const { n, unit } = splitAge(min);
-    const word = { 1: 'minute', 60: 'hour', 1440: 'day' }[unit];
-    return `${n} ${word}${n === 1 ? '' : 's'}`;
-  }
-  async function saveMover(minutes) {
-    if (minutes !== 0 && !(minutes >= 1 && minutes <= 43200)) {
-      toast('Pick an age between 1 minute and 30 days.', 'error');
-      return;
-    }
-    try {
-      mover = await api.put('/host/mover', { ageMinutes: minutes });
-      moverAge = splitAge(mover.ageMinutes);
-      toast(`The mover now moves files older than ${ageText(mover.ageMinutes)}`, 'success', 3000);
-    } catch (e) {
-      toast(e.message, 'error', 8000);
-    }
-  }
 
   // ---------- Account ----------
   let newUsername = $state('');
@@ -370,91 +292,6 @@
             </div>
           </section>
         {/if}
-      {:else if section === 'stacks'}
-        <section class="card">
-          <div class="card-header"><h2>Stacks folder</h2></div>
-          <form class="card-body stack-v" onsubmit={(e) => { e.preventDefault(); saveGeneral({ stacksDir }); }}>
-            <label class="field">
-              <span>Folder</span>
-              <div class="row"><input class="mono" bind:value={stacksDir} /><button type="submit" disabled={stacksDir === general?.stacksDir}>Save</button></div>
-              <span class="hint">Every subfolder with a compose file shows up as a stack. When running in Docker, mount this folder at the same path inside the container.</span>
-            </label>
-          </form>
-        </section>
-        <section class="card">
-          <div class="card-header"><h2>Virtual machines</h2></div>
-          <form class="card-body stack-v" onsubmit={(e) => { e.preventDefault(); saveGeneral({ vmDomainsDir, vmIsosDir, vmTemplatesDir }); }}>
-            <label class="field"><span>Folder for new VM disks</span><input class="mono" bind:value={vmDomainsDir} /></label>
-            <label class="field"><span>Folder with installer ISOs</span><input class="mono" bind:value={vmIsosDir} />
-              <span class="hint">When running in Docker, mount this folder into the container at the same path so ISOs can be listed.</span></label>
-            <label class="field"><span>Folder for VM templates</span><input class="mono" bind:value={vmTemplatesDir} />
-              <span class="hint">Where template disk images are kept. Existing templates stay where they are if you change it.</span></label>
-            <div><button type="submit" disabled={vmDomainsDir === general?.vmDomainsDir && vmIsosDir === general?.vmIsosDir && vmTemplatesDir === general?.vmTemplatesDir}>Save</button></div>
-          </form>
-        </section>
-        <section class="card">
-          <div class="card-header"><h2>App links</h2></div>
-          <form class="card-body stack-v" onsubmit={saveAppHost}>
-            <label class="field">
-              <span>Address for app links</span>
-              <div class="row">
-                <input class="mono" bind:value={appHost} placeholder={location.hostname} list="host-addrs" autocapitalize="off" spellcheck="false" />
-                <button type="submit" disabled={appHost.trim() === (general?.appHost || '')}>Save</button>
-              </div>
-              <datalist id="host-addrs">{#each hostAddrs as h}<option value={h.addr}>{h.name}</option>{/each}</datalist>
-              <span class="hint">Links to your apps' web pages (dashboard, Stacks, Containers) use this in place of <code>[HOST]</code>. Leave it empty to use the address you opened Homestack on (now <code>{location.hostname}</code>). Set it when you reach Homestack on a management address your apps don't answer on.</span>
-            </label>
-          </form>
-        </section>
-        <section class="card">
-          <div class="card-header"><h2>Image updates</h2></div>
-          <div class="card-body stack-v">
-            <label class="field inline">
-              <span>Check for newer images</span>
-              <select value={general?.updateCheckHours} onchange={(e) => saveGeneral({ updateCheckHours: +e.target.value })}>
-                <option value={0}>Never</option><option value={1}>Every hour</option><option value={6}>Every 6 hours</option>
-                <option value={12}>Every 12 hours</option><option value={24}>Daily</option><option value={168}>Weekly</option>
-              </select>
-            </label>
-            <p class="hint">Homestack only compares versions with the registry; it never updates anything on its own. {#if updInfo?.lastRun}Last checked {ago(updInfo.lastRun)}.{/if}</p>
-            <label class="toggle">
-              <input type="checkbox" checked={general?.pruneAfterUpdate} onchange={(e) => saveGeneral({ pruneAfterUpdate: e.target.checked })} />
-              <span><strong>Remove old images after updating a stack</strong><small>Frees disk space. You won't be able to roll back to the previous image without pulling it again.</small></span>
-            </label>
-          </div>
-        </section>
-      {:else if section === 'storage'}
-        <section class="card">
-          <div class="card-header"><h2>Mover</h2></div>
-          {#if !mover}
-            <div class="card-body"><div class="skeleton" style="height:90px"></div></div>
-          {:else}
-            <form class="card-body stack-v" onsubmit={(e) => { e.preventDefault(); saveMover(moverMinutes); }}>
-              <div class="field">
-                <span>Move files older than</span>
-                <div class="row">
-                  <input type="number" min="1" step="1" bind:value={moverAge.n} style="max-width:110px" aria-label="Age" />
-                  <select bind:value={moverAge.unit} style="width:auto" aria-label="Unit">
-                    <option value={1}>{+moverAge.n === 1 ? 'minute' : 'minutes'}</option><option value={60}>{+moverAge.n === 1 ? 'hour' : 'hours'}</option><option value={1440}>{+moverAge.n === 1 ? 'day' : 'days'}</option>
-                  </select>
-                  <button type="submit" disabled={moverMinutes === mover.ageMinutes}>Save</button>
-                </div>
-                <span class="hint">Newer files stay on the cache, so recent downloads and anything still being written aren't moved yet. When the mover runs is set on <a href="/schedules">Schedules</a>.</span>
-              </div>
-              {#if mover.custom && mover.defaultMinutes !== mover.ageMinutes}
-                <p class="hint">Without this setting the server's alerts file (<code>/etc/default/homestack-alerts</code>) says {ageText(mover.defaultMinutes)}. <button type="button" class="linkish" onclick={() => saveMover(0)}>Use that instead</button></p>
-              {/if}
-            </form>
-          {/if}
-        </section>
-        <ParitySettings />
-        <SpinDown />
-        <ZfsArc />
-        <StorageLayout />
-      {:else if section === 'backups'}
-        <BackupSettings />
-      {:else if section === 'notifications'}
-        <NotificationSettings />
       {:else if section === 'account'}
         <section class="card">
           <div class="card-header"><h2>Username</h2></div>
@@ -487,9 +324,8 @@
             </div>
           {/each}
         </section>
-      {:else if section === 'appearance'}
         <section class="card">
-          <div class="card-header"><h2>Theme</h2></div>
+          <div class="card-header"><h2>Theme</h2><span class="dim small hide-sm">Also the button by your name</span></div>
           <div class="card-body">
             <div class="themes">
               {#each [['system', 'System', 'monitor'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']] as [v, l, i]}
@@ -500,6 +336,10 @@
             </div>
           </div>
         </section>
+      {:else if section === 'backups'}
+        <BackupSettings />
+      {:else if section === 'notifications'}
+        <NotificationSettings />
       {:else if section === 'about'}
         <section class="card">
           <div class="card-header"><h2>System checks</h2><span class="spacer"></span><button class="sm" onclick={runChecks}><Icon name="refresh" size={14} /> Run again</button></div>
@@ -572,10 +412,10 @@ docker exec homestack homestack reset-password</pre></div>
   .nets { display: grid; gap: 6px; }
   .net { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 34px; gap: 8px; align-items: center; }
   .net.add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; padding-top: 6px; border-top: 1px dashed var(--border); }
-  .radio, .toggle { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
-  .radio input, .toggle input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
-  .radio span, .toggle span { display: grid; }
-  .radio small, .toggle small { color: var(--text-3); font-size: 12.5px; }
+  .radio { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+  .radio input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+  .radio span { display: grid; }
+  .radio small { color: var(--text-3); font-size: 12.5px; }
   .ifaces { display: grid; gap: 2px; margin-left: 26px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; }
   .iface { display: flex; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 7px; cursor: pointer; flex-wrap: wrap; }
   .iface:hover { background: var(--surface-2); }
@@ -600,8 +440,6 @@ docker exec homestack homestack reset-password</pre></div>
   .about { display: grid; grid-template-columns: 130px 1fr; gap: 10px; margin: 0; }
   .about dt { color: var(--text-2); }
   .about dd { margin: 0; overflow-wrap: anywhere; }
-  .linkish { all: unset; color: var(--accent-text); cursor: pointer; }
-  .linkish:hover { text-decoration: underline; }
   .count { font-size: 40px; font-weight: 600; text-align: center; margin: 14px 0 4px; color: var(--text); font-variant-numeric: tabular-nums; }
   @media (max-width: 860px) {
     .layout { grid-template-columns: 1fr; }

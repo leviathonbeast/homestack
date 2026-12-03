@@ -155,10 +155,10 @@ func TestWearWarnings(t *testing.T) {
 	if len(w) != 2 {
 		t.Fatalf("%q", w)
 	}
-	if !strings.Contains(w[0], "Backup was done by 02:17") || !strings.Contains(w[0], "Mover starts at 03:00") || !strings.Contains(w[0], "43 minutes") {
+	if w[0] != "Backup (done by 02:17 last time) and Mover (03:00) are 43 minutes apart. The disks sleep after 30 idle minutes, so they spin down in between and up again: an extra start for each disk. Run them back to back: start Mover soon after Backup is done, e.g. at 02:22." {
 		t.Errorf("%s", w[0])
 	}
-	if !strings.Contains(w[1], "Mover was done by 03:12") || !strings.Contains(w[1], "78 minutes") || !strings.Contains(w[1], "waits for Mover to finish") {
+	if !strings.Contains(w[1], "Mover (done by 03:12 last time) and Parity sync (04:30) are 78 minutes apart") || !strings.Contains(w[1], "a few minutes after Mover, e.g. at 03:05. It waits for Mover to finish.") {
 		t.Errorf("%s", w[1])
 	}
 	// Close enough, or disks never spun down: nothing to say.

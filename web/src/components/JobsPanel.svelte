@@ -10,6 +10,12 @@
 
   const job = $derived(jobs.list.find((j) => j.id === selected) || jobs.list[0]);
   const running = $derived(jobs.list.filter((j) => j.status === 'running').length);
+  const failed = $derived(jobs.list.filter((j) => j.status === 'error').length);
+
+  // Not hovering once the panel is gone (closed or minimised under the pointer).
+  $effect(() => {
+    if (!jobs.open || !jobs.list.length) jobs.hover = false;
+  });
 
   // Follow the newest job whenever one starts.
   $effect(() => {
@@ -28,7 +34,7 @@
 
 {#if jobs.list.length}
   {#if jobs.open && job}
-    <section class="panel" aria-label="Action output">
+    <section class="panel" aria-label="Action output" onpointerenter={() => (jobs.hover = true)} onpointerleave={() => (jobs.hover = false)}>
       <header>
         {#if job.status === 'running'}
           <Icon name="loader" class="spin s-run" size={16} />
@@ -61,6 +67,8 @@
     <button class="pill" onclick={() => (jobs.open = true)}>
       {#if running}
         <Icon name="loader" class="spin" size={14} /> {running} running
+      {:else if failed}
+        <Icon name="x-circle" class="s-err" size={14} /> {failed} failed
       {:else}
         <Icon name="terminal" size={14} /> Output
       {/if}

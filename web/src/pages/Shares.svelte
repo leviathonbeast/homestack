@@ -48,7 +48,7 @@
     private: 'Only the users you pick can connect, each read-only or read/write.',
   };
   const expLabel = { yes: 'Shown', hidden: 'Hidden', no: 'Off' };
-  // The shares' folder (Settings → Storage), like /mnt/user.
+  // The shares' folder (Storage → Settings), like /mnt/user.
   const root = $derived(v?.root || '/mnt/user');
   // The mover only handles top-level folders in the shares without spaces or quotes.
   const moverOK = (p) => {

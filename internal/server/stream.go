@@ -78,6 +78,20 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	out := newSSE(w)
 	go out.keepAlive(ctx)
 	_ = out.send("ready", map[string]bool{"ok": true})
+	// The notification centre's unread count, now and as it changes.
+	changed, cancel := s.inbox.subscribe()
+	defer cancel()
+	_ = out.send("inbox", map[string]int{"unread": s.inbox.unread()})
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+				_ = out.send("inbox", map[string]int{"unread": s.inbox.unread()})
+			}
+		}
+	}()
 	err := s.docker.Events(ctx, func(ev docker.Event) {
 		_ = out.send("docker", map[string]string{
 			"type":    ev.Type,

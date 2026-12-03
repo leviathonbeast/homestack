@@ -313,7 +313,7 @@ func (s *Server) addVMTemplate(w http.ResponseWriter, r *http.Request) {
 
 	dir := s.store.Settings().VMTemplatesDir
 	if !filepath.IsAbs(dir) {
-		writeErr(w, http.StatusBadRequest, "Set a full path for the templates folder in Settings → Stacks and VMs.")
+		writeErr(w, http.StatusBadRequest, "Set a full path for the templates folder in VMs → Settings.")
 		return
 	}
 	b, err := s.claimTemplate(t.Name, key)

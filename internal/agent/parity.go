@@ -11,7 +11,7 @@ import (
 	"homestack/internal/fans"
 )
 
-// Parity job settings from the web page (Settings → Storage): how much of
+// Parity job settings from the web page (Storage → Jobs): how much of
 // the array each parity check reads, how old a block must be before it's
 // checked again, and the sync safety limits. Saved in parity.json and
 // written to the overrides file snapraid-job reads after the alerts
@@ -64,7 +64,7 @@ func (a *Agent) parityValue(key string) int {
 // writeParityFile writes the overrides for snapraid-job (only what's set).
 func (a *Agent) writeParityFile(s ParitySettings) error {
 	var b strings.Builder
-	b.WriteString("# Written by Homestack (Settings → Storage → Parity). snapraid-job reads it after /etc/default/homestack-alerts.\n")
+	b.WriteString("# Written by Homestack (Storage → Jobs → Parity sync and Parity check). snapraid-job reads it after /etc/default/homestack-alerts.\n")
 	for _, p := range paritySettings {
 		if v, ok := s[p.Key]; ok {
 			fmt.Fprintf(&b, "%s=%d\n", p.Key, v)

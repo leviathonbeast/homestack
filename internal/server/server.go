@@ -24,6 +24,7 @@ import (
 // Config comes from environment variables and flags; everything else is in
 // the state file and editable from the UI.
 type Config struct {
+	DataDir        string       // where homestack.json is; the notification centre's files go beside it
 	Port           string       // HOMESTACK_PORT
 	TrustedProxies []*net.IPNet // HOMESTACK_TRUSTED_PROXIES
 	SecureCookie   bool         // HOMESTACK_SECURE_COOKIE
@@ -41,12 +42,14 @@ type Server struct {
 	listeners *listenerMgr
 	limiter   *loginLimiter
 	updates   *updateChecker
+	refs      refCache
 	access    pendingAccess
 
 	stackMu   sync.Mutex
 	stackBusy map[string]string // stack name -> action in progress
 
 	notifier      *notify.Notifier
+	inbox         *inbox // the notification centre
 	cwatch        *containerWatch
 	updNotifiedMu sync.Mutex
 	updNotified   map[string]bool // image refs already reported as having an update
@@ -77,6 +80,8 @@ func New(cfg Config, store *state.Store, dc *docker.Client, web fs.FS) *Server {
 		vmstats:     newVMStats(),
 	}
 	s.notifier = notify.New(s.notifyConfig)
+	s.inbox = newInbox(cfg.DataDir)
+	s.notifier.Hook(func(m notify.Message) string { return s.inbox.add(fromMessage(m)) }, s.inbox.sent)
 	s.updates = newUpdateChecker(s)
 	s.listeners = newListenerMgr(cfg.Port, s.routes())
 	return s
@@ -92,6 +97,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.sessionJanitor(ctx)
 	go s.watchStateFile(ctx)
 	go s.notifier.Run(ctx)
+	go s.collectInbox(ctx)
 	go s.watchContainers(ctx)
 	go s.watchVMs(ctx)
 	go s.announceStart(ctx)
@@ -147,6 +153,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/settings/access", a(s.putAccess))
 	mux.HandleFunc("POST /api/settings/access/confirm", a(s.confirmAccess))
 	mux.HandleFunc("POST /api/settings/access/cancel", a(s.cancelAccess))
+	mux.HandleFunc("GET /api/notifications", a(s.getInbox))
+	mux.HandleFunc("GET /api/notifications/{id}", a(s.getInboxItem))
+	mux.HandleFunc("POST /api/notifications/read", a(s.markInbox))
+	mux.HandleFunc("POST /api/notifications/clear", a(s.clearInbox))
 	mux.HandleFunc("GET /api/settings/notifications", a(s.getNotifications))
 	mux.HandleFunc("PUT /api/settings/notifications", a(s.putNotifications))
 	mux.HandleFunc("POST /api/settings/notifications/test", a(s.testNotification))

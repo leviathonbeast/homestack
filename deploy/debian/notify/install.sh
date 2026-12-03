@@ -16,7 +16,7 @@ install -m 0755 "$D/mover"            /usr/local/sbin/mover
 install -m 0755 "$D/snapraid-job"     /usr/local/sbin/snapraid-job
 install -D -m 0644 "$D/alerts-lib.sh" /usr/local/lib/homestack/alerts-lib.sh
 if grep -q '^# Managed by Homestack' /etc/cron.d/homestack-alerts 2>/dev/null; then
-  echo "Kept your schedules (edited on Homestack's Schedules page)."
+  echo "Kept your schedules (set in Homestack: Storage → Jobs, Storage → Settings, Settings → Backups)."
 else
   install -m 0644 "$D/homestack-alerts.cron" /etc/cron.d/homestack-alerts
 fi

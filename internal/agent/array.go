@@ -237,7 +237,8 @@ func (a *Agent) powerOff(ctx context.Context, log func(string), action string) e
 }
 
 // notifyHost posts to Discord using Homestack's saved settings, if it can
-// read them (they're on the cache).
+// read them (they're on the cache), and leaves the message for Homestack's
+// notification centre, sent or not.
 func (a *Agent) notifyHost(level notify.Level, title, body string) {
 	if a.opt.DataDir == "" {
 		return
@@ -251,12 +252,19 @@ func (a *Agent) notifyHost(level notify.Level, title, body string) {
 		return
 	}
 	cfg := st.Notifications().NotifyConfig()
+	posted := notify.Posted{Time: time.Now(), Event: "host", Level: level, Title: title, Body: body}
 	if !cfg.Active() || !cfg.EventEnabled("host") {
+		_ = notify.Leave(a.opt.DataDir, posted)
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		_, _ = notify.DeliverNow(ctx, cfg, notify.Message{Event: "host", Level: level, Title: title, Body: body})
+		via, err := notify.DeliverNow(ctx, cfg, notify.Message{Event: "host", Level: level, Title: title, Body: body})
+		posted.Via = via
+		if err != nil {
+			posted.Error = err.Error()
+		}
+		_ = notify.Leave(a.opt.DataDir, posted)
 	}()
 }

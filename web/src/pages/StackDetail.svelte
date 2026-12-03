@@ -2,7 +2,7 @@
   import { api, subscribe } from '../lib/api.js';
   import { live, toast, runJob } from '../lib/state.svelte.js';
   import { bytes, percent, stateColor, stackStatusLabel, containerStateLabel, portUrl, appUrl } from '../lib/format.js';
-  import { stackAction, deleteStack, containerAction } from '../lib/actions.js';
+  import { stackAction, deleteStack, containerAction, stackBusyLabel } from '../lib/actions.js';
   import { navigate } from '../lib/router.svelte.js';
   import Icon from '../lib/Icon.svelte';
   import Menu from '../components/Menu.svelte';
@@ -108,7 +108,7 @@
   }
 
   const moreItems = $derived([
-    { label: 'Pull latest images', icon: 'download', hint: "Download only, don't restart", onclick: () => stackAction(name, 'pull') },
+    { label: 'Pull only', icon: 'download', hint: 'Download new images, apply them later', onclick: () => stackAction(name, 'pull') },
     stack?.total ? { label: 'Take down', icon: 'power', hint: 'Remove containers, keep data', onclick: () => stackAction(name, 'down') } : null,
     { divider: true },
     { label: 'Delete stack', icon: 'trash', danger: true, onclick: () => deleteStack(name) },
@@ -140,7 +140,7 @@
       {#if stack && !stack.external}
         <div class="row wrap">
           {#if stack.busy}
-            <span class="badge accent"><Icon name="loader" size={12} class="spin" /> {stack.busy} in progress</span>
+            <span class="badge accent"><Icon name="loader" size={12} class="spin" /> {stackBusyLabel(stack.busy)}</span>
           {/if}
           {#if up}
             <button onclick={() => stackAction(name, 'restart')} disabled={!!stack.busy}><Icon name="restart" size={15} /> Restart</button>
@@ -151,6 +151,9 @@
           <button class:primary={stack.updateAvailable && up} onclick={() => stackAction(name, 'update')} disabled={!!stack.busy} title="Pull the latest images and recreate changed containers">
             <Icon name="download" size={15} /> Update{#if stack.updateAvailable}<span class="upd-dot"></span>{/if}
           </button>
+          {#if stack.pulled && !stack.updateAvailable}
+            <button class="primary" onclick={() => stackAction(name, 'apply')} disabled={!!stack.busy} title="Recreate the containers on the images already pulled"><Icon name="upgrade" size={15} /> Apply</button>
+          {/if}
           <Menu items={moreItems} />
         </div>
       {/if}
@@ -170,7 +173,9 @@
         <div class="note"><Icon name="info" size={16} /> This project was started outside your stacks folder, so only its containers can be managed here.</div>
       {/if}
       {#if stack?.updateAvailable}
-        <div class="note amber"><Icon name="upgrade" size={16} /> Newer images are available. Use <strong>Update</strong> to pull them and recreate the containers.</div>
+        <div class="note amber"><Icon name="upgrade" size={16} /> Newer images are available. <strong>Update</strong> pulls them and recreates the containers; <strong>Pull only</strong> (in the ⋯ menu) downloads them to apply later.</div>
+      {:else if stack?.pulled}
+        <div class="note"><Icon name="download" size={16} /> New images are pulled but not in use yet: the containers still run the old ones. <strong>Apply</strong> recreates them on the new images.</div>
       {/if}
 
       <div class="tiles">
@@ -202,7 +207,7 @@
                         <div class="cname"><strong>{c.service || c.name}</strong><span class="dim">{c.name}</span></div>
                       </div>
                     </td>
-                    <td class="hide-sm"><span class="mono truncate img">{c.image}</span>{#if c.updateAvailable}<span class="badge amber tiny">Update</span>{/if}</td>
+                    <td class="hide-sm"><span class="mono truncate img">{c.image}</span>{#if c.updateAvailable}<span class="badge amber tiny">Update</span>{:else if c.pulled}<span class="badge accent tiny" title="A newer image is pulled, not in use until the stack is applied">Pulled</span>{/if}</td>
                     <td class="nowrap">{containerStateLabel(c.state)}{#if c.health}<span class="dim"> · {c.health}</span>{/if}</td>
                     <td>
                       <div class="ports">

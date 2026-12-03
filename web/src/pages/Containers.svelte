@@ -210,7 +210,7 @@
       <div class="row"><span class="dot {stateColor(c.state, c.health)}"></span><strong class="truncate nm">{c.name}</strong></div>
     </td>
     <td class="hide-sm">{#if c.stack}<a href="/stacks/{c.stack}" onclick={(e) => e.stopPropagation()}>{c.stack}</a>{:else}<span class="dim">–</span>{/if}</td>
-    <td class="hide-sm"><span class="mono truncate img" title={c.image}>{c.image}</span>{#if c.updateAvailable}<span class="badge amber tiny">Update</span>{/if}</td>
+    <td class="hide-sm"><span class="mono truncate img" title={c.image}>{c.image}</span>{#if c.updateAvailable}<span class="badge amber tiny">Update</span>{:else if c.pulled}<span class="badge accent tiny" title="A newer image is pulled, not in use until the stack is applied">Pulled</span>{/if}</td>
     <td class="nowrap">
       {containerStateLabel(c.state)}{#if c.health}<span class="badge tiny {c.health === 'healthy' ? 'green' : c.health === 'unhealthy' ? 'red' : 'amber'}">{c.health}</span>{/if}
       <div class="dim small">{c.cpu != null ? `${percent(c.cpu)} · ${bytes(c.mem)}` : c.status}</div>

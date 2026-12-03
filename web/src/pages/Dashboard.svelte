@@ -1,4 +1,8 @@
 <script>
+  // The dashboard: what's happening now (a storage job, an error), one card
+  // per area saying how it is and linking to its page, the server's live
+  // load, the apps, and the busiest containers. Details live on each area's
+  // own page, once.
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { live, features } from '../lib/state.svelte.js';
@@ -44,7 +48,7 @@
   const c = $derived(data?.counts);
   const hist = $derived(data?.history || []);
   const managed = $derived((data?.stacks || []).filter((s) => !s.external));
-  const withUpdates = $derived(managed.filter((s) => s.updateAvailable));
+  const withUpdates = $derived(managed.filter((s) => s.updateAvailable || s.pulled));
   const top = $derived(data?.top?.[topBy] || []);
   // Bars: CPU against one full core at least, memory against the biggest here.
   const cpuMax = $derived(Math.max(100, ...top.map((t) => t.cpu)));
@@ -59,9 +63,24 @@
   const arrayPct = $derived(st ? pct(st.totals.used, st.totals.size) : 0);
   const cachePct = $derived(st?.cache ? pct(st.cache.used, st.cache.size) : 0);
   const awake = $derived((st?.disks || []).filter((d) => d.temp != null));
-  const hottest = $derived(awake.reduce((m, d) => (d.temp > (m?.temp ?? -1) ? d : m), null));
+  // The disk nearest its alert limit (each kind of disk has its own).
+  const over = (d) => d.temp - (d.tempWarn || 45);
+  const hottest = $derived(awake.reduce((m, d) => (m == null || over(d) > over(m) ? d : m), null));
+  const diskName = (d) => d.label || d.role || d.name;
   const failing = $derived((st?.disks || []).filter((d) => d.health === 'failed'));
   const storageErrors = $derived((st?.warnings || []).filter((w) => w.level === 'error'));
+  // Storage in a word or two: the worst thing first.
+  const storageLine = $derived.by(() => {
+    if (!st) return null;
+    if (storageErrors.length) return { text: storageErrors[0].text, tone: 'red' };
+    if (failing.length) return { text: `${failing.length} disk${failing.length === 1 ? '' : 's'} failing`, tone: 'red' };
+    const p = st.parity;
+    const behind = p?.configured && p.synced && !p.syncing && p.daysSinceSync >= 3;
+    if (behind) return { text: `Parity ${parityText.toLowerCase()}`, tone: 'amber' };
+    if (hottest && hottest.temp >= (hottest.tempCrit || 50)) return { text: `${diskName(hottest)} at ${hottest.temp}°C`, tone: 'red' };
+    if (hottest && hottest.temp >= (hottest.tempWarn || 45)) return { text: `${diskName(hottest)} at ${hottest.temp}°C`, tone: 'amber' };
+    return { text: 'Healthy', tone: 'green' };
+  });
   const parityText = $derived.by(() => {
     const p = st?.parity;
     if (!p) return '';
@@ -105,7 +124,49 @@
     <a class="note err" href="/storage"><Icon name="alert" size={15} /> {w.text}</a>
   {/each}
 
-  <h2 class="section">Server</h2>
+  <section class="areas">
+    <a class="card area" href="/stacks">
+      <div class="label"><Icon name="layers" size={15} /> Apps</div>
+      <div class="mv">{c ? `${c.stackStatus.running + c.stackStatus.partial} of ${c.stacks} stacks running` : '–'}</div>
+      <div class="foot">{c ? `${c.containersRunning} containers running` : ' '}{#if withUpdates.length}<span class="upd">{` · ${withUpdates.length} update${withUpdates.length === 1 ? '' : 's'}`}</span>{/if}</div>
+    </a>
+    {#if features.vms}
+      <a class="card area" href="/vms">
+        <div class="label"><Icon name="vm" size={15} /> VMs</div>
+        <div class="mv">{vms ? `${vms.filter((v) => v.state === 'running').length} of ${vms.length} running` : '–'}</div>
+        <div class="foot">&nbsp;</div>
+      </a>
+    {/if}
+    {#if st}
+      <a class="card area" href="/storage">
+        <div class="label"><Icon name="disk" size={15} /> Storage</div>
+        <div class="mv {storageLine.tone}-t" title={storageLine.text}>{storageLine.text}</div>
+        <div class="meter thin {level(arrayPct)}"><div style="width:{arrayPct}%"></div></div>
+        <div class="foot">{bytes(st.totals.free, 1)} free{st.parity?.configured ? ` · parity ${parityText.toLowerCase()}` : ''}</div>
+      </a>
+      <a class="card area" href="/power">
+        <div class="label"><Icon name="power" size={15} /> Power</div>
+        {#if st.ups}
+          {@const u = st.ups}
+          <div class="mv {u.error ? 'amber-t' : u.onBattery ? 'red-t' : 'green-t'}">{u.error ? 'UPS not answering' : u.onBattery ? 'On battery' : 'On mains'}</div>
+          <div class="foot">{u.charge != null ? `Battery ${Math.round(u.charge)}%` : ''}{u.runtime != null ? ` · ${Math.round(u.runtime / 60)} min runtime` : ''}</div>
+        {:else}
+          <div class="mv">Up {data ? duration(h.uptimeSec) : '–'}</div>
+          <div class="foot">No UPS set up</div>
+        {/if}
+      </a>
+    {:else}
+      {#each h?.disks || [] as d}
+        <div class="card area">
+          <div class="label"><Icon name="disk" size={15} /> {d.label === 'Stacks' ? 'Stacks folder' : 'System disk'}</div>
+          <div class="mv">{bytes(d.total - d.used)} free <small>of {bytes(d.total)}</small></div>
+          <div class="meter thin {level(pct(d.used, d.total))}"><div style="width:{pct(d.used, d.total)}%"></div></div>
+          <div class="foot mono truncate" title={d.path}>{d.path}</div>
+        </div>
+      {/each}
+    {/if}
+  </section>
+
   <section class="grid4">
     <div class="card tile">
       <div class="label"><Icon name="cpu" size={15} /> CPU
@@ -142,120 +203,7 @@
     </div>
   </section>
 
-  <section class="card sys-card">
-    <div class="card-header"><h2>System</h2></div>
-    {#if data}
-      <dl class="sys">
-        <div><dt>Host</dt><dd>{data.docker.name}</dd></div>
-        <div><dt>Processor</dt><dd>{h.cpuModel || `${data.docker.cpus} CPUs`}{h.cpuModel ? ` · ${h.cpuThreads} threads` : ''}</dd></div>
-        <div><dt>System</dt><dd>{data.docker.os} · {data.docker.arch}</dd></div>
-        <div><dt>Kernel</dt><dd class="mono">{data.docker.kernel}</dd></div>
-        <div><dt>Docker</dt><dd>{data.docker.version} · {data.docker.storageDriver}</dd></div>
-        <div><dt>Uptime</dt><dd>{duration(h.uptimeSec)} · {h.procs} processes</dd></div>
-        <div><dt>Swap</dt><dd>{h.swapTotal ? `${bytes(h.swapUsed)} of ${bytes(h.swapTotal)}` : 'None'}</dd></div>
-        {#if h.memArcMax}<div><dt>ZFS cache</dt><dd>{bytes(h.memArc)} (up to {bytes(h.memArcMax, 0)}) · <a href="/settings/storage">change the limit</a></dd></div>{/if}
-        {#each h.ifaces as i}
-          <div><dt>{i.name}</dt><dd>{i.up ? `Up${i.speed ? ` · ${linkSpeed(i.speed)}b/s` : ''} · ↓ ${bitrate(i.rx)} ↑ ${bitrate(i.tx)}` : 'Down'}</dd></div>
-        {/each}
-        {#each h.disks as d}
-          <div><dt>{d.label === 'Stacks' ? 'Stacks folder' : 'System disk'}</dt><dd>{bytes(d.total - d.used)} free of {bytes(d.total)}</dd></div>
-        {/each}
-        <div><dt>Homestack</dt><dd>v{data.homestack}</dd></div>
-      </dl>
-    {:else}
-      <div class="card-body"><div class="skeleton" style="height:96px"></div></div>
-    {/if}
-  </section>
-
   <AppLauncher />
-
-  {#if st}
-    <section class="storage">
-      <a class="card mini" href="/storage">
-        <div class="label"><Icon name="database" size={14} /> Array</div>
-        <div class="mv">{bytes(st.totals.used, 1)} <small>of {bytes(st.totals.size, 1)}</small></div>
-        <div class="meter {level(arrayPct)}"><div style="width:{arrayPct}%"></div></div>
-        <div class="foot">{bytes(st.totals.free, 1)} free · {st.totals.disks} disks</div>
-      </a>
-      {#if st.cache}
-        <a class="card mini" href="/storage">
-          <div class="label"><Icon name="disk" size={14} /> Cache</div>
-          <div class="mv">{bytes(st.cache.used, 0)} <small>of {bytes(st.cache.size, 0)}</small></div>
-          <div class="meter {level(cachePct)}"><div style="width:{cachePct}%"></div></div>
-          <div class="foot">{bytes(st.cache.avail, 0)} free · {st.cache.fstype}</div>
-        </a>
-      {/if}
-      <a class="card mini" href="/storage">
-        <div class="label"><Icon name="shield" size={14} /> Parity</div>
-        <div class="mv {!st.parity.installed || !st.parity.configured ? '' : st.parity.syncing ? 'amber-t' : st.parity.synced && st.parity.daysSinceSync === 0 ? 'green-t' : st.parity.daysSinceSync >= 3 || !st.parity.synced ? 'amber-t' : ''}">{parityText}</div>
-        <div class="foot">{st.parity.lastSync ? `Synced ${ago(st.parity.lastSync)}` : ' '}{st.parity.lastCheck ? ` · checked ${ago(st.parity.lastCheck.finished)}` : ''}</div>
-      </a>
-      <a class="card mini" href="/storage">
-        <div class="label"><Icon name="upgrade" size={14} /> Mover</div>
-        <div class="mv {st.mover && !st.mover.ok ? 'red-t' : ''}">{st.mover ? (st.mover.ok ? 'Last run OK' : 'Last run failed') : 'Not run yet'}</div>
-        <div class="foot" title={st.mover?.summary}>{st.mover ? `${ago(st.mover.finished)} · ${st.mover.summary}` : ' '}</div>
-      </a>
-      <a class="card mini" href="/storage">
-        <div class="label"><Icon name="thermometer" size={14} /> Disks</div>
-        <div class="mv {failing.length ? 'red-t' : hottest?.temp >= 50 ? 'red-t' : hottest?.temp >= 45 ? 'amber-t' : ''}">{failing.length ? `${failing.length} failing` : hottest ? `Hottest ${hottest.temp}°C` : 'All asleep'}</div>
-        <div class="foot">{st.disks.length} disks{hottest ? ` · ${hottest.label}` : ''}{st.disks.length - awake.length ? ` · ${st.disks.length - awake.length} asleep` : ''}</div>
-      </a>
-      {#if st.ups}
-        {@const u = st.ups}
-        <a class="card mini" href="/ups">
-          <div class="label"><Icon name="power" size={14} /> UPS</div>
-          <div class="mv {u.error ? 'amber-t' : u.onBattery ? 'red-t' : 'green-t'}">{u.error ? 'No contact' : u.onBattery ? 'On battery' : 'On mains'}</div>
-          <div class="foot">{u.charge != null ? `${Math.round(u.charge)}%` : ''}{u.runtime != null ? ` · ${Math.round(u.runtime / 60)} min` : ''}{u.load != null ? ` · ${Math.round(u.load)}% load` : ''}</div>
-        </a>
-      {/if}
-    </section>
-  {:else if h?.disks?.length}
-    <section class="storage">
-      {#each h.disks as d}
-        <div class="card mini">
-          <div class="label"><Icon name="disk" size={14} /> {d.label === 'Stacks' ? 'Stacks folder' : 'System disk'}</div>
-          <div class="mv">{bytes(d.used)} <small>of {bytes(d.total)}</small></div>
-          <div class="meter {level(pct(d.used, d.total))}"><div style="width:{pct(d.used, d.total)}%"></div></div>
-          <div class="foot mono truncate" title={d.path}>{bytes(d.total - d.used)} free · {d.path}</div>
-        </div>
-      {/each}
-    </section>
-  {/if}
-
-  <section class="counts">
-    <a class="card count" href="/stacks">
-      <Icon name="layers" size={17} />
-      <div><strong>{c?.stacks ?? '–'}</strong><span>Stacks</span></div>
-      <small>{c ? `${c.stackStatus.running} running${c.stackStatus.partial ? ` · ${c.stackStatus.partial} partly` : ''}` : ''}{#if withUpdates.length}<span class="upd">{` · ${withUpdates.length} update${withUpdates.length === 1 ? '' : 's'}`}</span>{/if}</small>
-    </a>
-    <a class="card count" href="/containers">
-      <Icon name="box" size={17} />
-      <div><strong>{c?.containers ?? '–'}</strong><span>Containers</span></div>
-      <small>{c ? `${c.containersRunning} running · ${c.containersStopped} stopped` : ''}</small>
-    </a>
-    {#if features.vms}
-      <a class="card count" href="/vms">
-        <Icon name="vm" size={17} />
-        <div><strong>{vms ? vms.length : '–'}</strong><span>VMs</span></div>
-        <small>{vms ? `${vms.filter((v) => v.state === 'running').length} running` : ''}</small>
-      </a>
-    {/if}
-    <a class="card count" href="/images">
-      <Icon name="disc" size={17} />
-      <div><strong>{c?.images ?? '–'}</strong><span>Images</span></div>
-      <small>{c ? bytes(c.imagesSize) : ''}</small>
-    </a>
-    <a class="card count" href="/volumes">
-      <Icon name="database" size={17} />
-      <div><strong>{c?.volumes ?? '–'}</strong><span>Volumes</span></div>
-      <small>&nbsp;</small>
-    </a>
-    <a class="card count" href="/networks">
-      <Icon name="network" size={17} />
-      <div><strong>{c?.networks ?? '–'}</strong><span>Networks</span></div>
-      <small>&nbsp;</small>
-    </a>
-  </section>
 
   <section class="card busiest">
     <div class="card-header"><h2>Busiest containers</h2></div>
@@ -281,10 +229,27 @@
       {/each}
     {/if}
   </section>
+
+  {#if data}
+    <details class="card about">
+      <summary>About this server</summary>
+      <dl class="sys">
+        <div><dt>Processor</dt><dd>{h.cpuModel || `${data.docker.cpus} CPUs`}{h.cpuModel ? ` · ${h.cpuThreads} threads` : ''}</dd></div>
+        <div><dt>System</dt><dd>{data.docker.os} · {data.docker.arch}</dd></div>
+        <div><dt>Kernel</dt><dd class="mono">{data.docker.kernel}</dd></div>
+        <div><dt>Docker</dt><dd>{data.docker.version} · {data.docker.storageDriver}</dd></div>
+        <div><dt>Processes</dt><dd>{h.procs}</dd></div>
+        <div><dt>Swap</dt><dd>{h.swapTotal ? `${bytes(h.swapUsed)} of ${bytes(h.swapTotal)}` : 'None'}</dd></div>
+        {#if h.memArcMax}<div><dt>ZFS cache limit</dt><dd>{bytes(h.memArcMax, 0)} · <a href="/storage/settings">change</a></dd></div>{/if}
+        {#each h.disks as d}
+          <div><dt>{d.label === 'Stacks' ? 'Stacks folder' : 'System disk'}</dt><dd>{bytes(d.total - d.used)} free of {bytes(d.total)}</dd></div>
+        {/each}
+      </dl>
+    </details>
+  {/if}
 </div>
 
 <style>
-  .section { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 4px 0 10px; }
   .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
   .tile { padding: 14px 16px 12px; display: grid; gap: 6px; align-content: start; }
   .label { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); font-weight: 500; }
@@ -303,10 +268,10 @@
   .seg.used { background: var(--accent); }
   .seg.arc { background: color-mix(in srgb, var(--accent) 45%, var(--surface-2)); }
   .seg.cache { background: color-mix(in srgb, var(--text-3) 35%, var(--surface-2)); }
-  .storage { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin-bottom: 18px; }
-  .mini { padding: 12px 14px; display: grid; gap: 5px; align-content: start; color: var(--text); transition: border-color 0.12s; }
-  a.mini:hover { text-decoration: none; border-color: var(--border-strong); }
-  .mini .label { font-size: 12.5px; }
+  .areas { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .area { padding: 14px 16px 12px; display: grid; gap: 6px; align-content: start; color: var(--text); transition: border-color 0.12s; }
+  a.area:hover { text-decoration: none; border-color: var(--border-strong); }
+  .area .upd { color: var(--amber-text); }
   .mv { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mv small { font-size: 12px; font-weight: 400; color: var(--text-3); }
   .green-t { color: var(--green-text); }
@@ -320,16 +285,9 @@
   .note { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-radius: 10px; margin-bottom: 10px; font-size: 13.5px; }
   .note.err { background: var(--red-soft); color: var(--red-text); }
   .note:hover { text-decoration: none; filter: brightness(0.98); }
-  .counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }
-  .count { display: grid; grid-template-columns: auto 1fr; gap: 2px 11px; padding: 11px 14px; color: var(--text); align-items: center; transition: border-color 0.12s; }
-  .count:hover { text-decoration: none; border-color: var(--border-strong); }
-  .count > :global(svg) { color: var(--accent); grid-row: span 2; align-self: start; margin-top: 3px; }
-  .count div { display: flex; align-items: baseline; gap: 7px; }
-  .count strong { font-size: 18px; font-weight: 600; }
-  .count span { color: var(--text-2); font-size: 13px; }
-  .count small { grid-column: 2; color: var(--text-3); font-size: 12px; }
-  .count .upd { color: var(--amber-text); }
-  .sys-card, .busiest { margin-bottom: 18px; }
+  .busiest { margin: 18px 0; }
+  .about summary { padding: 12px 18px; cursor: pointer; font-size: 13.5px; font-weight: 500; color: var(--text-2); }
+  .about[open] summary { border-bottom: 1px solid var(--border); }
   .sys { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 12px 24px; margin: 0; padding: 14px 18px; font-size: 13px; }
   .sys > div { display: grid; gap: 2px; min-width: 0; align-content: start; }
   .sys dt { color: var(--text-3); font-size: 12px; }

@@ -4,7 +4,7 @@ Your files are safe: they're on the data disks, the cache and parity, and a new 
 
 This takes about an hour, most of it installing packages.
 
-The steps use Homestack's default paths (`/mnt/cache`, `/mnt/user`…). If you changed them in **Settings → Storage → Where the storage is**, use yours; the restore puts that setting back too.
+The steps use Homestack's default paths (`/mnt/cache`, `/mnt/user`…). If you changed them in **Storage → Settings → Where the storage is**, use yours; the restore puts that setting back too.
 
 ## Before it happens
 
@@ -135,7 +135,7 @@ In Homestack, **Settings → Backups**. The saved backups show up even though th
 
 What it does, in order:
 
-- **The array**: where the storage is (Settings → Storage), then imports the ZFS pools (by their IDs, never an old label with the same name), adds the storage's mounts to `/etc/fstab` and mounts them. `/mnt/user` is back. SnapRAID's config and the ZFS cache limit come back too, and it warns if this server's SnapRAID is older than the backup's.
+- **The array**: where the storage is (Storage → Settings), then imports the ZFS pools (by their IDs, never an old label with the same name), adds the storage's mounts to `/etc/fstab` and mounts them. `/mnt/user` is back. SnapRAID's config and the ZFS cache limit come back too, and it warns if this server's SnapRAID is older than the backup's.
 - **System settings**: Docker's settings, and Docker and the VMs waiting for the array at boot.
 - **Shares**: Samba's settings, the share users with their old user IDs (so the files on the array still belong to them), and their passwords.
 - **Schedules and alerts, fan curves, the UPS, VM definitions**, and the network files if you ticked them.

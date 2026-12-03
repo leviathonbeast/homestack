@@ -6,6 +6,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -427,14 +428,33 @@ func exitHint(code string) string {
 
 // ---------- Stacks ----------
 
-func (s *Server) notifyStackResult(name, action string, err error, tail []string) {
+// notifyStackResult reports how a stack action went. An update, and any
+// failure, is sent to Discord and ntfy as before; every result goes to the
+// notification centre with the action's output, to read again later.
+func (s *Server) notifyStackResult(name, action string, err error, tail, output []string) {
+	link := "/stacks/" + url.PathEscape(name)
+	if action == "delete" {
+		link = "/stacks"
+	}
 	if err == nil {
-		if action == "update" {
-			s.notifier.Notify(notify.Message{
-				Event: "stack.updated", Level: notify.Success, Title: "Updated: " + name,
-				Body: "Pulled the latest images and recreated any containers that changed.",
-			})
+		m := notify.Message{Event: "stack.action", Level: notify.Success, Quiet: true, Link: link, Output: output}
+		switch action {
+		case "update":
+			m.Event, m.Quiet, m.Title = "stack.updated", false, "Updated: "+name
+			m.Body = "Pulled the latest images and recreated any containers that changed."
+		case "apply":
+			m.Event, m.Quiet, m.Title = "stack.updated", false, "Updated: "+name
+			m.Body = "Recreated the containers on the images pulled earlier."
+		case "pull":
+			m.Title = "Pulled new images: " + name
+			m.Body = "The containers keep running the old images until you apply them."
+		default:
+			m.Title = map[string]string{"up": "Started", "stop": "Stopped", "restart": "Restarted", "down": "Taken down", "delete": "Deleted"}[action] + ": " + name
+			if m.Title == ": "+name {
+				m.Title = "Done: " + name
+			}
 		}
+		s.notifier.Notify(m)
 		return
 	}
 	body := sentence(err.Error())
@@ -444,6 +464,7 @@ func (s *Server) notifyStackResult(name, action string, err error, tail []string
 	s.notifier.Notify(notify.Message{
 		Event: "stack.failed", Level: notify.Error, Title: fmt.Sprintf("Stack %s failed: %s", action, name),
 		Body: body, Fields: []notify.Field{{Name: "Stack", Value: name, Inline: true}, {Name: "Action", Value: action, Inline: true}},
+		Link: link, Output: output,
 	})
 }
 

@@ -1,6 +1,6 @@
 # Shared helpers for the alert jobs. Installed as /usr/local/lib/homestack/alerts-lib.sh
 
-# Where the storage is (Settings → Storage → Where the storage is; written by
+# Where the storage is (Storage → Settings → Where the storage is; written by
 # the agent). Unraid's paths until it has written it.
 . "${LAYOUT_CONF:-/etc/default/homestack-layout}" 2>/dev/null
 : "${STORAGE_CACHE:=/mnt/cache}" "${STORAGE_PARITY_PREFIX:=/mnt/parity}"

@@ -318,7 +318,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 
 func (a *Agent) writeLayoutFile(l Layout) error {
 	q := shellQuote
-	b := "# Written by Homestack (Settings → Storage → Layout). The mover and the alert jobs read it.\n" +
+	b := "# Written by Homestack (Storage → Settings → Where the storage is). The mover and the alert jobs read it.\n" +
 		"STORAGE_SHARES=" + q(l.Shares) + "\n" +
 		"STORAGE_ARRAY=" + q(l.Array) + "\n" +
 		"STORAGE_CACHE=" + q(l.Cache) + "\n" +
@@ -345,7 +345,7 @@ func (a *Agent) writeLayoutFile(l Layout) error {
 	return os.Rename(tmp, path)
 }
 
-// ---------- Settings → Storage ----------
+// ---------- Storage → Settings ----------
 
 // LayoutView is the Layout card.
 type LayoutView struct {

@@ -68,6 +68,12 @@ type Message struct {
 	Fields   []Field
 	Key      string        // messages with the same key are sent at most once per Cooldown
 	Cooldown time.Duration // 0 = no de-duplication
+
+	// For the notification centre only; never sent to Discord or ntfy.
+	Link   string   // the page in Homestack it's about
+	Output []string // an action's output, to read again later
+	Quiet  bool     // the centre only: not sent anywhere
+	ID     string   // set by the centre, to report where it was sent
 }
 
 // EventInfo describes one kind of notification for the settings page.
@@ -316,6 +322,17 @@ type Notifier struct {
 
 	send     func(ctx context.Context, webhook string, m Message, server string) error // swappable in tests
 	sendNtfy func(ctx context.Context, n Ntfy, m Message, server, note string) error
+
+	// The notification centre: every message (sent anywhere or not) and,
+	// later, where it went.
+	onMessage func(Message) string
+	onSent    func(id, via, errText string)
+}
+
+// Hook passes every message to the notification centre (which returns its
+// ID there), and where each was sent once it has been.
+func (n *Notifier) Hook(onMessage func(Message) string, onSent func(id, via, errText string)) {
+	n.onMessage, n.onSent = onMessage, onSent
 }
 
 // New creates a notifier. config is called for every message, so changes in
@@ -324,14 +341,11 @@ func New(config func() Config) *Notifier {
 	return &Notifier{config: config, queue: make(chan Message, 100), last: map[string]time.Time{}, send: Send, sendNtfy: SendNtfy}
 }
 
-// Notify queues a message if its event is switched on and it isn't a repeat.
-// It never blocks.
+// Notify records a message in the notification centre and queues it to be
+// sent if its event is switched on. A repeat within its cooldown is
+// dropped. It never blocks.
 func (n *Notifier) Notify(m Message) {
 	if n == nil {
-		return
-	}
-	cfg := n.config()
-	if !cfg.Active() || (m.Event != "" && !cfg.EventEnabled(m.Event)) {
 		return
 	}
 	if m.Key != "" && m.Cooldown > 0 {
@@ -350,6 +364,13 @@ func (n *Notifier) Notify(m Message) {
 			}
 		}
 		n.mu.Unlock()
+	}
+	if n.onMessage != nil {
+		m.ID = n.onMessage(m)
+	}
+	cfg := n.config()
+	if m.Quiet || !cfg.Active() || (m.Event != "" && !cfg.EventEnabled(m.Event)) {
+		return
 	}
 	select {
 	case n.queue <- m:
@@ -429,6 +450,9 @@ func (n *Notifier) deliver(ctx context.Context, m Message) {
 		s.Error = "ntfy: " + o.ntfyErr.Error()
 	}
 	n.record(s)
+	if n.onSent != nil && m.ID != "" {
+		n.onSent(m.ID, s.Via, s.Error)
+	}
 }
 
 func errString(err error) string {

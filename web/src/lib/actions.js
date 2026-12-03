@@ -9,8 +9,17 @@ const stackVerb = {
   restart: 'Restart',
   pull: 'Pull images for',
   update: 'Update',
+  apply: 'Apply new images to',
   down: 'Take down',
 };
+
+/** What a stack is busy with, for its badge: "update" -> "Updating". */
+export function stackBusyLabel(action) {
+  return (
+    { up: 'Starting', stop: 'Stopping', restart: 'Restarting', pull: 'Pulling', update: 'Updating', apply: 'Applying', down: 'Taking down', delete: 'Deleting' }[action] ||
+    action
+  );
+}
 
 export async function stackAction(name, action) {
   if (action === 'down') {

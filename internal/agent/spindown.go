@@ -20,7 +20,7 @@ import (
 
 // Spin-down, like Unraid's spin down delay: a hard disk that has done
 // nothing (no reads or writes in /proc/diskstats) for the delay is put in
-// standby with hdparm -y. Off unless a delay is set (Settings → Storage).
+// standby with hdparm -y. Off unless a delay is set (Storage → Settings).
 // Only SATA hard disks: never SSDs, NVMe, USB or the boot drive. Nothing
 // is spun down while a storage job runs (unless it's paused), and checking
 // a disk never wakes it: hdparm -C and SMART's standby check aren't reads

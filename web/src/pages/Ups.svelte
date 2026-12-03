@@ -1,9 +1,10 @@
 <script>
-  // The UPS: what NUT reports, the last day of readings and the UPS's
-  // events, its tests and beeper, Homestack's shutdown settings, and the
-  // UPS's own settings this model lets NUT change. The agent only offers
-  // safe ones (never a shutdown or load command), and every change asks
-  // first, saying what it does.
+  // Power: rebooting or shutting the server down cleanly, and the UPS: what
+  // NUT reports, the last day of readings and the UPS's events, its tests
+  // and beeper, Homestack's shutdown settings, and the UPS's own settings
+  // this model lets NUT change. The agent only offers safe ones (never a
+  // shutdown or load command), and every change asks first, saying what
+  // it does.
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { toast, confirm } from '../lib/state.svelte.js';
@@ -31,12 +32,37 @@
   onMount(() => {
     let t;
     const tick = async () => {
-      await load();
+      await Promise.all([load(), loadHost()]);
       t = setTimeout(tick, v?.applying ? 3000 : 10000);
     };
     tick();
     return () => clearTimeout(t);
   });
+
+  // Rebooting or shutting down: not while a storage job runs (the agent
+  // refuses then too), and only after typing the word.
+  let host = $state(null);
+  async function loadHost() {
+    host = await api.get('/host/status').catch(() => host);
+  }
+  const hostBusy = $derived(!!host?.running || !!host?.array?.busy);
+  async function power(action) {
+    const word = action === 'reboot' ? 'REBOOT' : 'SHUTDOWN';
+    const ok = await confirm({
+      title: action === 'reboot' ? 'Reboot the server?' : 'Shut the server down?',
+      message: `Containers, VMs and Samba are stopped cleanly first.${action === 'shutdown' ? " You'll need the power button or IPMI to turn it back on." : ' Homestack will be back in a few minutes.'}`,
+      confirmLabel: action === 'reboot' ? 'Reboot' : 'Shut down', danger: true, typeToConfirm: word,
+    });
+    if (!ok) return;
+    busy = true;
+    try {
+      await api.post('/host/actions', { action, confirm: word });
+      toast(action === 'reboot' ? 'Rebooting. Homestack will be back in a few minutes.' : 'Shutting down.', 'info', 10000);
+    } catch (e) {
+      toast(e.message, 'error', 9000);
+    }
+    busy = false;
+  }
 
   const u = $derived(v?.ups);
   // Lists from the agent, empty when it sends none.
@@ -168,8 +194,12 @@
 <div class="page">
   <div class="page-header">
     <div>
-      <h1>UPS</h1>
-      <p class="sub">{u ? `${u.model || u.name} · read through NUT every few seconds` : 'The uninterruptible power supply, through NUT.'}</p>
+      <h1>Power</h1>
+      <p class="sub">{host ? `${host.host} · ` : ''}{u ? `UPS: ${u.model || u.name}, read through NUT every few seconds` : 'Restart or shut down the server, and its UPS.'}{hostBusy ? ` · busy: ${host.running?.title || host.array.busy}` : ''}</p>
+    </div>
+    <div class="row">
+      <button onclick={() => power('reboot')} disabled={busy || hostBusy} title={hostBusy ? 'Wait for the storage job to finish' : ''}><Icon name="restart" size={15} /> Reboot</button>
+      <button class="danger" onclick={() => power('shutdown')} disabled={busy || hostBusy} title={hostBusy ? 'Wait for the storage job to finish' : ''}><Icon name="power" size={15} /> Shut down</button>
     </div>
   </div>
 
@@ -179,7 +209,7 @@
     <div class="skeleton" style="height:420px"></div>
   {:else if !u}
     <section class="card"><div class="card-body stack-v">
-      <p>No UPS is set up. <code>deploy/debian/ups/install.sh</code> sets up NUT for it: a clean shutdown in a power cut, alerts, and this page.</p>
+      <p>No UPS is set up. <code>deploy/debian/ups/install.sh</code> sets up NUT for one: a clean shutdown in a power cut, alerts, and its readings here.</p>
     </div></section>
   {:else}
     {#if u.error}<div class="note error"><Icon name="alert" size={16} /> <span>{u.error} A power cut wouldn't shut the server down cleanly until NUT can read the UPS again.</span></div>
@@ -378,7 +408,7 @@
   .kv dt { color: var(--text-3); }
   .kv dd { margin: 0; overflow-wrap: anywhere; }
   .cmds { display: flex; gap: 8px; flex-wrap: wrap; }
-  button.danger { color: var(--red-text); }
+
   .events { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
   .events li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; line-height: 1.45; }
   .events li:last-child { border-bottom: 0; }
