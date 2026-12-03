@@ -310,6 +310,8 @@ func (a *Agent) startAction(ctx context.Context, req ActionRequest) (*Job, error
 			return nil, nil
 		}
 		return nil, refuse("There's no disk called %q.", req.Disk)
+	case "disks-spinup", "disks-spindown":
+		return nil, a.spinAll(ctx, req.Action == "disks-spinup")
 	}
 
 	// Everything else is a job that needs the array to itself.

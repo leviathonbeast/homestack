@@ -186,6 +186,36 @@ func (a *Agent) byID(dev string) string {
 	return "/dev/disk/by-id/" + names[0]
 }
 
+// uuidOf is the filesystem UUID udev gives a partition (its link in
+// /dev/disk/by-uuid), or "". Unlike findmnt's UUID column or blkid, which
+// can probe the disk for it, reading udev's links never wakes a disk.
+func (a *Agent) uuidOf(dev string) string {
+	dir := a.sys("/dev/disk/by-uuid")
+	ents, err := os.ReadDir(dir)
+	if err != nil || dev == "" {
+		return ""
+	}
+	for _, e := range ents {
+		if t, err := filepath.EvalSymlinks(filepath.Join(dir, e.Name())); err == nil && filepath.Base(t) == filepath.Base(dev) {
+			return e.Name()
+		}
+	}
+	return ""
+}
+
+// byUUID is the partition with this filesystem UUID (/dev/sdh1, from udev's
+// link), or "" when none is connected. Never probes a disk (blkid -U can).
+func (a *Agent) byUUID(u string) string {
+	if u == "" || strings.ContainsAny(u, "/\\") || strings.HasPrefix(u, ".") {
+		return ""
+	}
+	t, err := filepath.EvalSymlinks(a.sys("/dev/disk/by-uuid/" + u))
+	if err != nil {
+		return ""
+	}
+	return "/dev/" + filepath.Base(t)
+}
+
 // devName resolves a /dev/disk/by-id path to the kernel name (sdc), or "".
 func (a *Agent) devName(byid string) string {
 	if byid == "" {

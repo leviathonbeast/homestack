@@ -1,18 +1,21 @@
 <script>
-  // Every disk in one table, like Unraid's Main tab: the parity and data
-  // slots (with a dropdown of spare disks on the empty one at the end of
-  // each), the cache, then the other disks. Each row has its usage, reads
-  // and writes, temperature, health and scrub, and a menu for the rest.
-  // The agent checks everything again when a job starts; the dialogs explain
-  // what it will do, and what stops it, first.
+  // Every disk, as cards or one table (like Unraid's Main tab): the parity
+  // and data slots (with a dropdown of spare disks on the empty one at the
+  // end of each), the cache, then the other disks. Each has its usage,
+  // temperature (the last day, on a card), SnapRAID's failure estimate,
+  // health and scrub, and a menu for the rest. Nothing here wakes a disk:
+  // it's all what the agent reads anyway. The agent checks everything
+  // again when a job starts; the dialogs explain what it will do, and what
+  // stops it, first.
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { toast } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { bytes, rate, ago } from '../lib/format.js';
+  import { bytes, rate, ago, chance } from '../lib/format.js';
   import Icon from '../lib/Icon.svelte';
   import Modal from './Modal.svelte';
   import Menu from './Menu.svelte';
+  import HistoryChart from './HistoryChart.svelte';
 
   // act runs a storage action (the Storage page's, so it refreshes too).
   let { disks = [], pools = [], cacheFS = null, refreshKey = '', act = () => {}, busy: actBusy = false } = $props();
@@ -32,15 +35,36 @@
       error = e.message;
     }
   }
+  // Each disk's temperatures over the last day and its spin-ups.
+  let history = $state(null);
+  async function loadHistory() {
+    try {
+      history = await api.get('/host/disks/history');
+    } catch {}
+  }
   onMount(() => {
     const t = setInterval(load, 30000);
-    return () => clearInterval(t);
+    const h = setInterval(loadHistory, 60000);
+    return () => (clearInterval(t), clearInterval(h));
   });
   // Again when a disk job starts, moves on or finishes.
   $effect(() => {
     refreshKey;
     load();
+    loadHistory();
   });
+
+  // Cards or the table, remembered in this browser.
+  let view = $state('cards');
+  try {
+    view = localStorage.getItem('homestack-disks-view') === 'table' ? 'table' : 'cards';
+  } catch {}
+  function setView(x) {
+    view = x;
+    try {
+      localStorage.setItem('homestack-disks-view', x);
+    } catch {}
+  }
 
   const diskByName = (n) => disks.find((d) => d.name === n);
   const poolOf = (name) => pools.find((p) => p.name === name);
@@ -85,6 +109,78 @@
     return [{ label: 'Scrub', icon: 'check', hint: 'ZFS reads every block and checks its checksum', disabled: actBusy || (!p.mounted && p.health !== 'ONLINE'), onclick: go('pool-scrub') }];
   }
   const blocked = $derived(v?.blocked || '');
+
+  // ---- The cards ----
+  const temps = (name) => history?.temps?.[name] ?? [];
+  const lastTemp = (name) => temps(name).at(-1);
+  const tempTone = (d, t) => (t >= d.tempCrit ? 'red-t' : t >= d.tempWarn ? 'amber-t' : '');
+  const tempRefs = (d) => [{ v: d.tempWarn, label: `warning at ${d.tempWarn}°C`, tone: 'warn' }, { v: d.tempCrit, label: `critical at ${d.tempCrit}°C`, tone: 'crit' }];
+  const failTone = (d) => (d.failProb >= 0.5 ? 'red-t' : d.failBy ? 'amber-t' : '');
+  const failAttr = { 5: 'reallocated sectors', 187: 'uncorrectable errors', 188: 'command timeouts', 197: 'sectors waiting to be reallocated', 198: 'uncorrectable sectors' };
+  const failHint = (d) => `SnapRAID's estimate of the chance this disk fails in the next year, from Backblaze's records of disks with the same SMART counts. About 4% is a healthy hard disk's.${d.failBy ? ` This one's is higher because of its ${failAttr[d.failBy]}.` : ''}`;
+  const spinHint = (n) => `Spun up ${n} time${n === 1 ? '' : 's'} in the last 24 hours. Each start wears a hard disk's motor and heads a little: most are rated for about 50,000, some 27 a day over 5 years.${n >= 24 ? ' A longer spin-down delay (Settings → Storage) would save most of these.' : ''}`;
+  const spinners = $derived(disks.filter(spinnable));
+  const awake = $derived(spinners.filter((d) => !d.asleep).length);
+  const risk = $derived(v?.risk);
+  const riskHint = 'SnapRAID\'s estimate (snapraid smart): each disk\'s chance of failing added up. Data is lost only if more disks fail than parity covers before a failed one is replaced and rebuilt.';
+
+  // One card per slot and disk, grouped as on the server.
+  const cards = $derived.by(() => {
+    if (!v) return [];
+    const out = [];
+    for (const p of v.parity) {
+      const urgent = !p.mounted || p.failing;
+      const rep = parityReplace(p);
+      out.push({
+        key: `p-${p.name}`, group: 'Parity', title: p.label, devName: p.devName, model: p.model, serial: p.serial, size: p.size,
+        used: p.used, total: p.size, usedText: `${bytes(p.used, 1)} of ${bytes(p.size, 1)}`, full: true,
+        tone: urgent ? 'red' : 'green', state: !p.mounted ? 'Not mounted' : p.failing ? 'Failing SMART' : 'Working',
+        missing: p.mounted ? 'Unknown disk' : 'Disk not found',
+        primary: urgent ? rep : null, menu: menu(p.devName, urgent ? [] : [{ divider: true }, rep]),
+      });
+    }
+    if (v.nextParity || v.parityBlocked) out.push({ key: 'next-parity', group: 'Parity', empty: 'parity' });
+    for (const d of v.data) {
+      const pool = poolOf(d.pool);
+      const ok = d.state === 'ONLINE' && d.mounted && !d.smartFailing;
+      const to = d.method ? `/storage/replace?disk=${encodeURIComponent(d.pool)}` : '';
+      const used = pool?.alloc ?? d.used, total = pool?.size ?? 0;
+      out.push({
+        key: `d-${d.snap}`, group: 'Data', title: `Disk ${d.pool.replace(/^\D+/, '')}`, sub: d.snap, devName: d.devName, model: d.model, serial: d.serial, size: d.size,
+        used, total, usedText: `${bytes(used, 1)} of ${bytes(total, 1)}`, pool,
+        tone: ok ? 'green' : 'red', state: d.smartFailing ? 'Failing SMART' : d.state !== 'ONLINE' ? stateText[d.state] || d.state : !d.mounted ? 'Not mounted' : 'Working',
+        missing: d.model ? `Was ${d.model}` : 'Missing',
+        help: d.state === 'MISSING' || d.state === 'IMPORTABLE' ? 'Check its cable and power. If the disk is dead, replace it: parity still has its files.' : '',
+        primary: !ok && to ? { label: 'Replace', href: to } : null,
+        menu: menu(d.devName, [...scrubItems(pool), ...(ok && to ? [{ divider: true }, { label: 'Replace', icon: 'swap', hint: 'Copy it to a new disk, or rebuild it from parity', onclick: () => navigate(to) }] : [])]),
+      });
+    }
+    if (v.nextData) out.push({ key: 'next-data', group: 'Data', empty: 'data' });
+    for (const c of cache) {
+      out.push({
+        key: `c-${c.name}`, group: 'Cache', title: 'Cache', devName: c.name, model: c.model, serial: c.serial, size: c.size,
+        used: cacheFS?.used, total: cacheFS?.size, usedText: cacheFS ? `${bytes(cacheFS.used, 1)} of ${bytes(cacheFS.size, 1)} · ${cacheFS.fstype}` : '',
+        tone: c.health === 'failed' ? 'red' : 'green', state: c.health === 'failed' ? 'Failing SMART' : 'Working', menu: menu(c.name),
+      });
+    }
+    for (const o of others) {
+      out.push({
+        key: `o-${o.name}`, group: 'Other disks', title: o.role === 'system' ? 'Boot' : 'Unassigned', sub: o.name, devName: o.name, model: o.model, serial: o.serial, size: o.size,
+        tone: o.health === 'failed' ? 'red' : o.health === 'ok' ? 'green' : '', state: o.health === 'failed' ? 'Failing SMART' : o.health === 'ok' ? 'Healthy' : o.asleep ? 'Asleep' : 'Unknown',
+        menu: menu(o.name),
+      });
+    }
+    return out;
+  });
+  const groups = $derived([...new Set(cards.map((c) => c.group))].map((g) => [g, cards.filter((c) => c.group === g)]));
+  // A parity slot's Replace (its menu item, or the button when it's urgent).
+  function parityReplace(p) {
+    return {
+      label: 'Replace', icon: 'swap', disabled: !!blocked || !!v.parityBlocked,
+      hint: v.parityBlocked || (p.mounted ? 'Move parity to a new (bigger) disk' : 'Rebuild it onto a new disk from the data disks'),
+      onclick: () => navigate(`/storage/replace?parity=${encodeURIComponent(p.name)}`),
+    };
+  }
   const stateText = { ONLINE: 'Working', MISSING: 'Missing', IMPORTABLE: 'Not imported', FAULTED: 'Faulted', UNAVAIL: 'Unavailable', DEGRADED: 'Degraded' };
 
   // Rough times, at the speeds these disks manage.
@@ -154,12 +250,88 @@
   {#if w.length}<div class="small amber-t">{w.join(', ')}</div>{/if}
 {/snippet}
 
+{#snippet tempNow(d)}
+  {#if d.temp != null}<strong class={tempTone(d, d.temp)}>{d.temp}°C</strong>
+  {:else if d.asleep}{@const l = lastTemp(d.name)}<span class="dim">Asleep{l ? ` · ${l.v}°C ${ago(l.t)}` : ''}</span>
+  {:else}<span class="dim">No temperature</span>{/if}
+{/snippet}
+{#snippet diskCard(c)}
+  {@const d = diskByName(c.devName)}
+  <article class="dcard" class:urgent={c.tone === 'red'}>
+    <header>
+      <h3>{c.title}{#if c.sub}<span class="sub">{c.sub}</span>{/if}</h3>
+      <span class="badge {c.tone}">{c.state}</span>
+      <Menu size="sm" items={c.menu} />
+    </header>
+    {#if c.total}
+      <div class="usage small"><span class="dim">Used</span><span>{c.usedText}</span></div>
+      <!-- A parity disk is meant to be nearly full: no warning colour. -->
+      <div class="meter {c.full ? '' : level(pct(c.used, c.total))}" title="{Math.round(pct(c.used, c.total))}% used{c.full ? ': a parity disk fills up to about the size of the largest data disk' : ''}"><div style="width:{pct(c.used, c.total)}%"></div></div>
+    {/if}
+    {#if c.devName}
+      <div class="ident">
+        <a class="mono serial" href="/storage/disks/{encodeURIComponent(c.devName)}" title="SMART details">{c.serial || d?.serial || c.devName}</a>
+        {#if d && spinnable(d)}<span class="pill" class:on={!d.asleep}>{d.asleep ? 'Asleep' : 'Spinning'}</span>{/if}
+      </div>
+      <div class="dim small">{c.model || d?.model || 'Disk'} · {bytes(c.size || d?.size, 1)}{d?.powerOnHours ? ` · ${(d.powerOnHours / 8766).toFixed(1)} years on` : ''}</div>
+      {#if d}
+        <div class="vitals">
+          <div class="facts small">
+            <div>{@render tempNow(d)}</div>
+            {#if d.failProb != null}<div class={failTone(d)} title={failHint(d)}>{chance(d.failProb)} yearly failure risk</div>
+            {:else if !d.rotational && d.wearUsed != null}<div title="How much of its rated endurance (data written) it has used">{d.wearUsed}% worn</div>{/if}
+            {#if spinnable(d) && d.spinUps}<div class={d.spinUps >= 24 ? 'amber-t' : 'dim'} title={spinHint(d.spinUps)}>Spun up {d.spinUps}× in 24 h</div>{/if}
+          </div>
+          <div class="spark"><HistoryChart compact height={58} gap={750} every="every 5 minutes" points={temps(d.name)} unit="°" min={null} label="{c.title} temperature" refs={tempRefs(d)} /></div>
+        </div>
+        {#if !d.asleep && (d.readBps >= 1 || d.writeBps >= 1)}<div class="small dim">Reading {io(d, 'readBps')} · writing {io(d, 'writeBps')}</div>{/if}
+      {/if}
+      {@render health(c.devName)}
+    {:else}
+      <div class="small dim">{c.missing}</div>
+    {/if}
+    {#if c.help}<div class="small dim">{c.help}</div>{/if}
+    {#if c.pool && (c.pool.scanState === 'scrubbing' || c.pool.scanState === 'resilvering' || c.pool.scanState === 'paused')}
+      <div class="small scan"><span>{c.pool.scanState === 'resilvering' ? 'Rebuilding' : c.pool.scanState === 'paused' ? 'Scrub paused' : 'Scrubbing'}{c.pool.scanPercent != null ? ` ${c.pool.scanPercent.toFixed(1)}%` : ''}{c.pool.scanEta ? ` · ${c.pool.scanEta} left` : ''}</span>
+        {#if c.pool.scanPercent != null}<div class="meter thin"><div style="width:{c.pool.scanPercent}%"></div></div>{/if}</div>
+    {:else if c.pool}
+      <div class="small dim truncate" title={c.pool.scan}>{scrubText(c.pool)}</div>
+    {/if}
+    {#if c.primary}
+      <div class="row">{#if c.primary.href}<a class="btn sm primary" href={c.primary.href}>Replace</a>{:else}<button class="sm primary" onclick={c.primary.onclick} disabled={c.primary.disabled} title={c.primary.hint}>Replace</button>{/if}</div>
+    {/if}
+  </article>
+{/snippet}
+{#snippet emptyCard(kind)}
+  {@const slot = kind === 'parity' ? v.nextParity : v.nextData}
+  {@const why = kind === 'parity' ? v.parityBlocked || slot?.blocked : slot?.blocked}
+  <article class="dcard empty">
+    <header><h3>{slot?.label || 'Parity'}</h3><span class="badge">Empty</span></header>
+    {#if why}
+      <div class="small dim">{why}</div>
+    {:else}
+      <select onchange={(e) => pick(kind === 'parity' ? 'add-parity' : 'add-data', slot, e)} disabled={!!blocked || !v.candidates.length} aria-label="Assign a disk to {slot.label}">
+        <option value="">{v.candidates.length ? (kind === 'parity' ? 'Add a parity disk…' : 'Add a data disk…') : 'No spare disk connected'}</option>
+        {#each v.candidates as cd (cd.device || cd.name)}<option value={cd.device}>{optLabel(cd, kind === 'parity' ? cd.notParity : cd.notData)}</option>{/each}
+      </select>
+      <div class="small dim">{kind === 'parity' ? 'Another parity disk lets one more disk fail at once without losing data.' : 'More room for the shares, protected by parity.'}</div>
+    {/if}
+  </article>
+{/snippet}
+
 <section class="card">
-  <div class="card-header">
+  <div class="card-header wrap">
     <h2>Disks</h2>
-    <span class="dim small hide-sm">Which disk is what. A disk's name opens its SMART details.</span>
     <span class="spacer"></span>
+    {#if spinners.length}
+      <button class="sm ghost" onclick={() => act({ action: 'disks-spinup' })} disabled={actBusy || awake === spinners.length} title="Spin up every hard disk that's asleep, so they don't start one at a time during a long job. They spin down again after the spin-down delay."><Icon name="sun" size={13} /> Spin up all</button>
+      <button class="sm ghost" onclick={() => act({ action: 'disks-spindown' })} disabled={actBusy || awake === 0} title="Spin down every hard disk that's spinning. Each one starts again when it's read or written."><Icon name="moon" size={13} /> Spin down all</button>
+    {/if}
     <a class="btn sm ghost" href="/storage/replace"><Icon name="swap" size={13} /> Replace a disk</a>
+    <div class="segmented" role="group" aria-label="Show the disks as">
+      <button class:active={view === 'cards'} onclick={() => setView('cards')}>Cards</button>
+      <button class:active={view === 'table'} onclick={() => setView('table')}>Table</button>
+    </div>
   </div>
   {#if error}
     <div class="card-body dim small">{error}</div>
@@ -169,13 +341,32 @@
     {#if blocked}
       <div class="note"><Icon name="info" size={15} /> <span>Disks can't be added or moved right now: {blocked}</span></div>
     {/if}
+    {#if risk}
+      <div class="risk small" title={riskHint}>
+        <span>Chance a disk fails within a year: <strong>{chance(risk.anyFail)}</strong></span>
+        {#if risk.lossWeek != null}<span>Of losing data, with {risk.parity} parity disk{risk.parity === 1 ? '' : 's'}: <strong>{chance(risk.lossWeek)}</strong> if a failed disk is replaced within a week, {chance(risk.lossMonth)} within a month</span>{/if}
+        {#if risk.unknown.length}<span class="dim">No estimate for {risk.unknown.join(', ')} (an SSD, or not read yet)</span>{/if}
+      </div>
+    {/if}
+    {#if view === 'cards'}
+      <div class="card-body groups">
+        {#each groups as [g, list] (g)}
+          <div class="gname">{g}</div>
+          <div class="cards">
+            {#each list as c (c.key)}
+              {#if c.empty}{@render emptyCard(c.empty)}{:else}{@render diskCard(c)}{/if}
+            {/each}
+          </div>
+        {/each}
+      </div>
+    {:else}
     <div class="table-wrap">
       <table class="table slots">
         <thead><tr><th class="hide-sm">Slot</th><th>Disk</th><th class="hide-sm">Size</th><th class="hide-sm">Used</th><th class="hide-sm num">Read</th><th class="hide-sm num">Write</th><th class="hide-sm">Temp</th><th>State</th><th></th></tr></thead>
         <tbody>
           {#each v.parity as p (p.name)}
             {@const urgent = !p.mounted || p.failing}
-            {@const replace = { label: 'Replace', icon: 'swap', disabled: !!blocked || !!v.parityBlocked, hint: v.parityBlocked || (p.mounted ? 'Move parity to a new (bigger) disk' : 'Rebuild it onto a new disk from the data disks'), onclick: () => navigate(`/storage/replace?parity=${encodeURIComponent(p.name)}`) }}
+            {@const replace = parityReplace(p)}
             <tr>
               <td class="slot hide-sm">{p.label}</td>
               <td>{@render diskCell(p.devName, p.model, p.serial, p.mounted ? 'Unknown disk' : 'Disk not found', p.label)}</td>
@@ -277,6 +468,7 @@
         </tbody>
       </table>
     </div>
+    {/if}
   {/if}
 </section>
 
@@ -367,6 +559,31 @@
   tr.group td { background: var(--surface-2); color: var(--text-2); font-size: 12px; font-weight: 600; padding-top: 7px; padding-bottom: 7px; }
   .actions { white-space: nowrap; text-align: right; }
   .actions :global(.menu) { display: inline-block; vertical-align: middle; }
+  .card-header.wrap { flex-wrap: wrap; row-gap: 8px; }
+  .risk { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 10px 18px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+  .risk strong { color: var(--text); font-variant-numeric: tabular-nums; }
+  /* minmax(0, …): let the cards shrink to a phone's width (grid items don't, below their content). */
+  .groups { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  .gname { font-size: 12px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.05em; margin-top: 4px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+  .dcard { display: grid; gap: 7px; align-content: start; padding: 14px 16px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 12px; background: var(--surface); min-width: 0; }
+  .dcard.urgent { border-left-color: var(--red); }
+  .dcard.empty { border-style: dashed; border-left-width: 1px; background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+  .dcard.empty select { width: 100%; }
+  .dcard header { display: flex; align-items: center; gap: 8px; }
+  .dcard h3 { margin: 0; flex: 1; min-width: 0; font-size: 15px; font-weight: 600; display: flex; align-items: baseline; gap: 6px; }
+  .dcard h3 .sub { font-size: 12px; font-weight: 400; color: var(--text-3); font-family: var(--mono, ui-monospace, monospace); }
+  .usage { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+  .ident { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .serial { font-weight: 600; font-size: 13px; color: var(--accent-text, var(--accent)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; background: var(--surface-2); color: var(--text-3); }
+  .pill.on { background: var(--accent-soft); color: var(--accent-text, var(--accent)); }
+  .vitals { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 10px; align-items: center; }
+  .facts { display: grid; gap: 3px; }
+  .facts strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+  .spark { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 2px 4px 0; }
+  .red-t { color: var(--red-text); }
+  .dcard .truncate, .dcard .scan { max-width: none; }
   .slot-sm { display: none; font-size: 12px; font-weight: 600; color: var(--text-2); }
   @media (max-width: 860px) {
     .slot-sm { display: block; }

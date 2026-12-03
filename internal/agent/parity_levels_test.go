@@ -84,7 +84,7 @@ func TestSyncWaitsForEveryDisk(t *testing.T) {
 // its own disk: SnapRAID's first sync of it refuses otherwise.
 func TestNewParityLevelNeedsContentFiles(t *testing.T) {
 	a, _, _ := assignHost(t)
-	p := a.planAssign(context.Background())
+	p := a.planAssign(context.Background(), false)
 	s := p.view.NextParity
 	if s == nil || !strings.Contains(s.Blocked, "at least 3 content files") || !strings.Contains(s.Blocked, "/mnt/disk2/snapraid.content") {
 		t.Fatalf("next parity: %+v", s)

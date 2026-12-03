@@ -3,11 +3,14 @@
   // recessive gridlines, and a crosshair that snaps to the nearest reading
   // (pointer or arrow keys) with its value and time. Reference lines mark
   // thresholds (where the UPS switches to battery, where the server shuts
-  // down). A gap of more than three minutes between readings (no contact)
-  // breaks the line rather than drawing across it.
-  let { points = [], unit = '', min = null, max = null, refs = [], label = '', digits = 0 } = $props();
+  // down). A gap of more than `gap` seconds between readings (no contact, a
+  // disk asleep) breaks the line rather than drawing across it. compact: a
+  // small chart for a card, without the times along the bottom or the
+  // now/low/high line. A reference line's tone (warn, crit) colours it.
+  let { points = [], unit = '', min = null, max = null, refs = [], label = '', digits = 0, height = 150, gap = 180, compact = false, every = 'a minute' } = $props();
 
-  const W = 600, H = 150, L = 36, R = 8, T = 8, B = 20;
+  const W = 600, H = 150, R = 8;
+  const L = $derived(compact ? 66 : 36), T = $derived(compact ? 10 : 8), B = $derived(compact ? 6 : 20);
   let hover = $state(-1);
   let box = $state();
 
@@ -35,7 +38,7 @@
     const segs = [];
     let cur = [];
     for (let i = 0; i < points.length; i++) {
-      if (cur.length && points[i].t - points[i - 1].t > 180) {
+      if (cur.length && points[i].t - points[i - 1].t > gap) {
         segs.push(cur);
         cur = [];
       }
@@ -72,11 +75,11 @@
 
 <div class="chart">
   {#if points.length < 2}
-    <div class="empty dim small">Not enough readings yet: one is kept a minute.</div>
+    <div class="empty dim small" style="padding:{compact ? 8 : 30}px 0">{compact ? 'No readings yet' : `Not enough readings yet: one is kept ${every}.`}</div>
   {:else}
     <!-- A slider over the readings: the arrow keys move along them, and the
          reading under the crosshair is its value. -->
-    <div class="plot" bind:this={box} role="slider" aria-label="{label}, the last {Math.round((t1 - t0) / 3600)} hours: now {fmt(stats.now)}, low {fmt(stats.lo)}, high {fmt(stats.hi)}"
+    <div class="plot" style="height:{height}px" bind:this={box} role="slider" aria-label="{label}, the last {Math.round((t1 - t0) / 3600)} hours: now {fmt(stats.now)}, low {fmt(stats.lo)}, high {fmt(stats.hi)}"
       aria-valuemin={0} aria-valuemax={points.length - 1} aria-valuenow={hover < 0 ? points.length - 1 : hover} aria-valuetext={hp ? `${fmt(hp.v)} at ${clock(hp.t)}` : `now ${fmt(stats.now)}`}
       tabindex="0" onpointermove={(e) => (hover = nearest(e.clientX))} onpointerleave={() => (hover = -1)} onfocus={() => (hover = points.length - 1)} onblur={() => (hover = -1)} onkeydown={key}>
       <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" aria-hidden="true">
@@ -84,7 +87,7 @@
           <line class="grid" x1={L} x2={W - R} y1={y(tk)} y2={y(tk)} />
         {/each}
         {#each refs as r (r.label)}
-          {#if r.v >= domain[0] && r.v <= domain[1]}<line class="ref" x1={L} x2={W - R} y1={y(r.v)} y2={y(r.v)} />{/if}
+          {#if r.v >= domain[0] && r.v <= domain[1]}<line class="ref {r.tone || ''}" x1={L} x2={W - R} y1={y(r.v)} y2={y(r.v)} />{/if}
         {/each}
         {#each segments as seg, i (i)}
           {#if seg.length > 1}<path class="area" d={area(seg)} /><path class="line" d={line(seg)} />{/if}
@@ -94,30 +97,36 @@
         {/if}
       </svg>
       <!-- Text sits over the drawing in HTML, so it doesn't stretch with it. -->
-      {#each ticks as tk (tk)}<span class="tick" style="top:{(y(tk) / H) * 100}%">{tk.toFixed(0)}</span>{/each}
-      {#each refs as r (r.label)}
-        {#if r.v >= domain[0] && r.v <= domain[1]}<span class="reflabel" style="top:{(y(r.v) / H) * 100}%">{r.label}</span>{/if}
-      {/each}
+      {#each ticks as tk (tk)}<span class="tick" style="top:{(y(tk) / H) * 100}%">{tk.toFixed(0)}{compact ? unit : ''}</span>{/each}
+      {#if !compact}
+        {#each refs as r (r.label)}
+          {#if r.v >= domain[0] && r.v <= domain[1]}<span class="reflabel" style="top:{(y(r.v) / H) * 100}%">{r.label}</span>{/if}
+        {/each}
+      {/if}
       {#if hp}
         <span class="dot" style="left:{(x(hp.t) / W) * 100}%; top:{(y(hp.v) / H) * 100}%"></span>
         <div class="tip" class:flip={x(hp.t) > W * 0.6} style="left:{(x(hp.t) / W) * 100}%">
           <strong>{fmt(hp.v)}</strong><span>{clock(hp.t)}</span>
         </div>
       {/if}
-      <span class="xl" style="left:{(L / W) * 100}%">{clock(t0)}</span>
-      <span class="xl end">{clock(t1)}</span>
+      {#if !compact}
+        <span class="xl" style="left:{(L / W) * 100}%">{clock(t0)}</span>
+        <span class="xl end">{clock(t1)}</span>
+      {/if}
     </div>
-    <div class="stats small"><span>Now <strong>{fmt(stats.now)}</strong></span><span class="dim">low {fmt(stats.lo)} · high {fmt(stats.hi)}</span></div>
+    {#if !compact}<div class="stats small"><span>Now <strong>{fmt(stats.now)}</strong></span><span class="dim">low {fmt(stats.lo)} · high {fmt(stats.hi)}</span></div>{/if}
   {/if}
 </div>
 
 <style>
   .chart { display: grid; gap: 6px; }
-  .plot { position: relative; height: 150px; outline: none; border-radius: 6px; }
+  .plot { position: relative; outline: none; border-radius: 6px; }
   .plot:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
   svg { display: block; width: 100%; height: 100%; overflow: visible; }
   .grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
   .ref { stroke: var(--text-3); stroke-width: 1; opacity: 0.55; vector-effect: non-scaling-stroke; }
+  .ref.warn { stroke: var(--amber); stroke-dasharray: 3 3; opacity: 0.8; }
+  .ref.crit { stroke: var(--red); opacity: 0.9; }
   .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .area { fill: var(--accent); opacity: 0.1; stroke: none; }
   .cross { stroke: var(--text-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
@@ -132,6 +141,6 @@
   .tip span { color: var(--text-3); }
   .stats { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
   .stats strong { font-variant-numeric: tabular-nums; }
-  .empty { padding: 30px 0; text-align: center; }
+  .empty { text-align: center; }
   .small { font-size: 12.5px; }
 </style>

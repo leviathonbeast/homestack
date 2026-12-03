@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"homestack/internal/fans"
@@ -56,6 +60,73 @@ func (a *Agent) spinDown(ctx context.Context, name string) error {
 		return fmt.Errorf("hdparm: %s", strings.TrimSpace(out))
 	}
 	a.disks.setAsleep(name, true)
+	return nil
+}
+
+// spinUp wakes a disk by reading one block from a random place on it, as
+// snapraid up does: past the drive's cache (iflag=direct), so the platters
+// have to turn.
+func (a *Agent) spinUp(ctx context.Context, d Disk) error {
+	skip := uint64(0)
+	if blocks := d.Size / 4096; blocks > 1 {
+		skip = rand.Uint64N(blocks)
+	}
+	out, err := a.cmd(ctx, 60*time.Second, "dd", "if=/dev/"+d.Name, "of=/dev/null", "bs=4096", "count=1", "iflag=direct", "skip="+strconv.FormatUint(skip, 10), "status=none")
+	if err != nil {
+		return fmt.Errorf("dd: %s", strings.TrimSpace(out))
+	}
+	a.disks.setAsleep(d.Name, false)
+	return nil
+}
+
+// spinAll spins every hard disk that can be spun down up, or down, all at
+// once (Storage → Disks: Spin up all, Spin down all). Up: before a long
+// job, so they don't start one by one. Down: not while a storage task is
+// using them, which would only spin them up again.
+func (a *Agent) spinAll(ctx context.Context, up bool) error {
+	hdparm := a.have(ctx, "hdparm")
+	if !up {
+		if h := a.jobs.lockHolder(); h != "" && a.jobs.pausedTitle() == "" {
+			return refuse("Busy: %s is using the disks, so they'd only spin up again. Wait for it to finish.", h)
+		}
+		if !hdparm {
+			return refuse("hdparm isn't installed. Install it: sudo apt install hdparm")
+		}
+	}
+	var todo []Disk
+	for _, d := range a.disks.snapshot() {
+		if !spinEligible(d) {
+			continue
+		}
+		// The poller's view may be a minute old; asking hdparm doesn't wake a disk.
+		asleep := d.Asleep
+		if hdparm {
+			asleep = a.asleep(ctx, d.Name)
+			a.disks.setAsleep(d.Name, asleep)
+		}
+		if asleep == up {
+			todo = append(todo, d)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make([]string, len(todo))
+	for i, d := range todo {
+		wg.Go(func() {
+			var err error
+			if up {
+				err = a.spinUp(ctx, d)
+			} else {
+				err = a.spinDown(ctx, d.Name)
+			}
+			if err != nil {
+				errs[i] = fmt.Sprintf("%s: %v", d.Label, err)
+			}
+		})
+	}
+	wg.Wait()
+	if failed := slices.DeleteFunc(errs, func(s string) bool { return s == "" }); len(failed) > 0 {
+		return refuse("Couldn't spin %s %s.", map[bool]string{true: "up", false: "down"}[up], strings.Join(failed, "; "))
+	}
 	return nil
 }
 

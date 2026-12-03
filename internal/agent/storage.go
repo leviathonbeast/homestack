@@ -332,12 +332,13 @@ func (a *Agent) parityStatus(ctx context.Context) ParityStatus {
 	ps.LastCheck = a.jobs.lastResult("parity-check")
 	ps.LastRun = a.jobs.lastResult("parity-sync")
 
-	// `snapraid status` reads the whole content file. The scheduled Parity
-	// status (Schedules; snapraid-job status) reads it when it's set to and
-	// saves it; Homestack reads it itself once a sync, check or heal has
-	// finished since, or SnapRAID has saved the content file (a run by
-	// hand), never while a job holds the array or SnapRAID is running.
-	changed := []time.Time{newestFile(conf.content)}
+	// `snapraid status` reads a whole content file, which can wake the disk
+	// it's on (statusread.go). snapraid-job saves it as a sync or check
+	// finishes, the heal job here as it finishes, and the scheduled Parity
+	// status after SnapRAID was run by hand; Homestack only reads it itself
+	// when none of those has since the content file was saved, and never
+	// while a job holds the array or SnapRAID is running.
+	changed := []time.Time{conf.contentTime()}
 	for _, r := range []*JobResult{ps.LastRun, ps.LastCheck} {
 		if r != nil {
 			changed = append(changed, r.Finished)
@@ -352,8 +353,7 @@ func (a *Agent) parityStatus(ctx context.Context) ParityStatus {
 	}
 	if ps.Installed && ps.Synced && (parityCache.fresh || statusStale(parityCache.at, time.Now(), changed...)) && a.jobs.lockHolder() == "" && !a.snapraidRunning(ctx) {
 		parityCache.at, parityCache.fresh = time.Now(), false
-		o, _ := a.cmd(ctx, 5*time.Minute, "snapraid", "-c", a.snapraidConf(), "status")
-		if s, e := parseSnapStatus(o); len(s) > 0 { // else keep the last one
+		if s, e := parseSnapStatus(a.snapStatus(ctx)); len(s) > 0 { // else keep the last one
 			parityCache.summary, parityCache.errors = s, e
 		}
 	}

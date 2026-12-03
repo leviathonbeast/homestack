@@ -763,7 +763,7 @@ func (a *Agent) heal(ctx context.Context) error {
 		if a.jobs.stopWanted() {
 			return errStopped
 		}
-		forgetParityStatus() // read it again: the errors should be gone
+		a.saveStatus(ctx) // now, while the disks spin: the errors should be gone
 		lost := 0
 		for _, g := range got {
 			if g.Status != "recovered" {

@@ -1,13 +1,16 @@
 <script>
-  // One disk's SMART details, like Unraid's disk page: every attribute, the
-  // self-test log and what the disk says it is. Read when the page opens and
-  // on demand, not polled: a sleeping disk stays asleep unless you wake it.
+  // One disk's SMART details: an overview of what predicts trouble (the
+  // health flags, SnapRAID's failure estimate, the attributes that matter,
+  // its temperature and spin-ups), then every attribute, the self-test log
+  // and what the disk says it is. Read when the page opens and on demand,
+  // not polled: a sleeping disk stays asleep unless you wake it.
   import { api } from '../lib/api.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { bytes, dateTime, duration } from '../lib/format.js';
+  import { bytes, dateTime, duration, ago, chance } from '../lib/format.js';
   import Icon from '../lib/Icon.svelte';
+  import HistoryChart from '../components/HistoryChart.svelte';
 
-  let { name, tab = 'attributes' } = $props();
+  let { name, tab = 'overview' } = $props();
 
   let d = $state(null);
   let error = $state('');
@@ -29,19 +32,27 @@
     }
     busy = false;
   }
+  // Its last day of temperatures and last week of spin-ups (never wakes it).
+  let history = $state(null);
   $effect(() => {
     name;
     d = null;
     notFound = false;
     load();
+    api.get('/host/disks/history').then((h) => (history = h)).catch(() => {});
   });
+  const temps = $derived(history?.temps?.[name] ?? []);
+  const wakes = $derived([...(history?.wakes?.[name] ?? [])].sort((a, b) => b.t - a.t));
+  const wakesDay = $derived(wakes.filter((w) => w.t >= Date.now() / 1000 - 86400).length);
+  let allWakes = $state(false);
 
   const tabs = [
+    { id: 'overview', label: 'Overview', icon: 'heart' },
     { id: 'attributes', label: 'Attributes', icon: 'activity' },
     { id: 'self-tests', label: 'Self-tests', icon: 'wrench' },
     { id: 'identity', label: 'Identity', icon: 'info' },
   ];
-  const tabHref = (t) => `/storage/disks/${encodeURIComponent(name)}${t === 'attributes' ? '' : `/${t}`}`;
+  const tabHref = (t) => `/storage/disks/${encodeURIComponent(name)}${t === 'overview' ? '' : `/${t}`}`;
 
   // Raw_Read_Error_Rate -> Raw read error rate, keeping UDMA, LBAs, 1GiB…
   // smartctl shortens count to Ct (Reallocated_Sector_Ct). It calls an
@@ -69,6 +80,8 @@
     Erase_Fail_Count: 'failed flash erases', Erase_Fail_Count_Total: 'failed flash erases', Erase_Fail_Count_Chip: 'failed flash erases',
   };
   const watch = (a) => watched[a.id] || watchedNames[a.name];
+  // "1 reallocated sector": the first plural word made singular.
+  const one = (text, n) => (n === 1 ? text.replace(/(sector|error|block|write|erase|timeout)s\b/, '$1') : text);
   const level = (a) => (a.whenFailed === 'now' ? 'bad' : a.whenFailed === 'past' || (watch(a) && a.raw > 0) ? 'warn' : '');
   const raw = (a) => (a.id === 9 && /^\d+$/.test(a.rawText) ? `${a.rawText} (${hoursText(a.raw)})` : a.rawText);
 
@@ -85,7 +98,7 @@
     if (h && h.availableSpare < h.spareThreshold) out.push(['bad', `Spare blocks are down to ${h.availableSpare}%, below the ${h.spareThreshold}% the disk warns at.`]);
     if (h?.mediaErrors) out.push(['warn', `${num(h.mediaErrors)} media errors (data the disk couldn't read back).`]);
     for (const a of d.attributes) {
-      if (watch(a) && a.raw > 0) out.push(['warn', `${num(a.raw)} ${watch(a)} (${pretty(a.name)}).`]);
+      if (watch(a) && a.raw > 0) out.push(['warn', `${num(a.raw)} ${one(watch(a), a.raw)} (${pretty(a.name)}).`]);
       else if (a.whenFailed === 'past') out.push(['warn', `${pretty(a.name)} fell below its threshold in the past.`]);
     }
     if (d.errorCount) out.push(['warn', `${num(d.errorCount)} error${d.errorCount === 1 ? '' : 's'} in the disk's error log.`]);
@@ -95,6 +108,22 @@
   });
 
   const health = $derived(!d || d.asleep ? null : d.passed === true ? ['green', 'SMART passed'] : d.passed === false ? ['red', 'SMART failing'] : ['', 'SMART unknown']);
+
+  // ---- Overview ----
+  // smartctl's verdicts, as SnapRAID's smart command reports them.
+  const flagRows = $derived(!d?.flags ? [] : [
+    ['Failing', 'The disk\'s own overall verdict', d.flags.failing, 'red'],
+    ['Pre-fail now', 'An attribute that predicts failure is at or below its threshold', d.flags.preFail, 'red'],
+    ['Pre-fail in the past', 'One was at some time, and has recovered', d.flags.preFailLogged, 'amber'],
+    ['Errors logged', `The disk's error log has entries${d.errorCount ? ` (${num(d.errorCount)})` : ''}`, d.flags.errorLogged, 'amber'],
+    ['Self-test errors', 'A self-test in its log found a problem', d.flags.selfTestError, 'amber'],
+  ]);
+  // The attributes that predict trouble, as on SnapRAID Commander's list.
+  const critical = [5, 187, 188, 197, 198, 199, 10, 196, 1, 3];
+  const criticalAttrs = $derived(!d ? [] : critical.map((id) => d.attributes.find((a) => a.id === id)).filter(Boolean));
+  const failAttr = { 5: 'reallocated sectors', 187: 'uncorrectable errors', 188: 'command timeouts', 197: 'sectors waiting to be reallocated', 198: 'uncorrectable sectors' };
+  const failBy = $derived(d?.failBy ? d.attributes.find((a) => a.id === d.failBy) : null);
+  const tempRefs = $derived(d ? [{ v: d.tempWarn, label: `warning at ${d.tempWarn}°C`, tone: 'warn' }, { v: d.tempCrit, label: `critical at ${d.tempCrit}°C`, tone: 'crit' }] : []);
 
   const nvmeRows = $derived.by(() => {
     const h = d?.nvme;
@@ -193,7 +222,89 @@
         {/each}
       </nav>
 
-      {#if tab === 'self-tests'}
+      {#if tab === 'overview'}
+        <div class="overview">
+          <section class="card">
+            <div class="card-header"><h2>Failure estimate</h2></div>
+            <div class="card-body stack-v">
+              {#if d.failProb != null}
+                <div class="big {d.failProb >= 0.5 ? 'red-t' : d.failBy ? 'amber-t' : ''}">{chance(d.failProb)}<span> chance it fails within a year</span></div>
+                <p class="small">{#if failBy}Higher than a healthy disk's (about 4%) because of its {num(failBy.raw)} {one(failAttr[d.failBy], failBy.raw)} ({pretty(failBy.name)}). Keep an eye on it, and have a replacement ready.{:else}About what any healthy hard disk has: none of the counts that predict failure are above zero.{/if}</p>
+                <p class="small dim">SnapRAID's estimate (snapraid smart), from Backblaze's records of tens of thousands of disks: how often ones with the same reallocated, pending and uncorrectable sector counts, uncorrectable errors and command timeouts failed.</p>
+              {:else if d.rpm === 0 || d.nvme}
+                <p class="small">No estimate for an SSD: SnapRAID's figures come from hard disks.{#if d.nvme} It has used {d.nvme.percentageUsed}% of its rated endurance.{/if}</p>
+              {:else}
+                <p class="small dim">No estimate: the disk doesn't report the attributes it's worked out from.</p>
+              {/if}
+            </div>
+          </section>
+          {#if flagRows.length}
+            <section class="card">
+              <div class="card-header"><h2>Health flags</h2></div>
+              <div class="flags">
+                {#each flagRows as [k, hint, on, tone]}
+                  <div class="flag" title={hint}><span>{k}</span><span class="badge {on ? tone : 'green'}">{on ? 'Yes' : 'No'}</span></div>
+                {/each}
+              </div>
+            </section>
+          {/if}
+        </div>
+
+        {#if d.nvme}
+          <section class="card">
+            <div class="card-header"><h2>What matters</h2></div>
+            <div class="table-wrap">
+              <table class="table"><tbody>
+                {#each nvmeRows.filter((r) => ['Critical warning', 'Available spare', 'Percentage used', 'Media and data integrity errors', 'Unsafe shutdowns', 'Error log entries'].includes(r[0])) as [k, v, lvl]}<tr class={lvl}><td class="dim k">{k}</td><td class="v">{v}</td></tr>{/each}
+              </tbody></table>
+            </div>
+          </section>
+        {:else if criticalAttrs.length}
+          <section class="card">
+            <div class="card-header"><h2>What matters</h2><span class="dim small hide-sm">The attributes that predict trouble. Every one is under Attributes.</span></div>
+            <div class="table-wrap">
+              <table class="table attrs">
+                <thead><tr><th>Attribute</th><th>Raw value</th><th class="n" title="Normalised: higher is better">Value</th><th class="n">Worst</th><th class="n" title="At or below this, the attribute has failed">Threshold</th><th>Failed</th></tr></thead>
+                <tbody>
+                  {#each criticalAttrs as a}
+                    <tr class={level(a)}>
+                      <td class="nowrap" title={nameHint(a)}>{pretty(a.name)}</td>
+                      <td class="v nowrap">{raw(a)}</td>
+                      <td class="n">{a.value}</td><td class="n">{a.worst}</td><td class="n">{a.threshold}</td>
+                      <td class="nowrap">{a.whenFailed === 'now' ? 'Failing now' : a.whenFailed === 'past' ? 'In the past' : 'Never'}</td>
+                    </tr>
+                  {/each}
+                  <tr class={d.errorCount ? 'warn' : ''}><td>Errors in its error log</td><td class="v">{num(d.errorCount)}</td><td colspan="4"></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        {/if}
+
+        <section class="card">
+          <div class="card-header"><h2>Temperature</h2><span class="dim small hide-sm">The last 24 hours, a reading every 5 minutes. Gaps: it was asleep.</span></div>
+          <div class="card-body"><HistoryChart points={temps} unit="°C" gap={750} every="every 5 minutes" label="Temperature" refs={tempRefs} /></div>
+        </section>
+
+        {#if d.spinnable}
+          <section class="card">
+            <div class="card-header"><h2>Spin-ups</h2><span class="dim small hide-sm">The last week. Each start wears a hard disk a little.</span></div>
+            {#if wakes.length}
+              <div class="card-body small {wakesDay >= 24 ? 'amber-t' : ''}">
+                {wakesDay} in the last 24 hours, {wakes.length} this week.{#if wakesDay >= 24}{' '}Hard disks are rated for about 50,000 starts (some 27 a day over 5 years): a longer spin-down delay (Settings → Storage) would save most of these.{/if}
+              </div>
+              <div class="table-wrap">
+                <table class="table"><tbody>
+                  {#each allWakes ? wakes : wakes.slice(0, 10) as w}<tr><td class="nowrap">{dateTime(new Date(w.t * 1000).toISOString())}</td><td class="dim nowrap hide-sm">{ago(w.t)}</td><td>{w.by ? `${w.by} was running` : 'Read or written (a share, a container, a VM…)'}</td></tr>{/each}
+                </tbody></table>
+              </div>
+              {#if wakes.length > 10 && !allWakes}<div class="card-body"><button class="sm ghost" onclick={() => (allWakes = true)}>Show all {wakes.length}</button></div>{/if}
+            {:else}
+              <div class="card-body dim small">None recorded in the last week.</div>
+            {/if}
+          </section>
+        {/if}
+      {:else if tab === 'self-tests'}
         {#if d.selfTestNow}<div class="note"><Icon name="loader" size={16} class="spin" /> A self-test is running: {d.selfTestNow}.</div>{/if}
         <section class="card">
           {#if d.selfTests.length}
@@ -306,5 +417,18 @@
   .kv dt { color: var(--text-2); }
   .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .notes { border-top: 1px solid var(--border); display: grid; gap: 3px; }
+  .overview { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+  section.card { margin-bottom: 16px; }
+  .overview section.card { margin-bottom: 0; }
+  .overview { margin-bottom: 16px; }
+  .big { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .big span { font-size: 14px; font-weight: 400; color: var(--text-2); letter-spacing: 0; margin-left: 6px; }
+  .flags { display: grid; }
+  .flag { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 18px; border-top: 1px solid var(--border); font-size: 13.5px; }
+  .flag:first-child { border-top: 0; }
+  .amber-t { color: var(--amber-text); }
+  .red-t { color: var(--red-text); }
+  .stack-v p { margin: 0; }
+  @media (max-width: 760px) { .overview { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

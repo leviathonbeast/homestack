@@ -44,6 +44,17 @@ export function percent(n, digits = 1) {
   return `${n.toFixed(n >= 100 ? 0 : digits)}%`;
 }
 
+/** A chance (0 to 1) as a percentage, like SnapRAID prints them: whole
+ * numbers from 1%, two significant digits below that (0.0043%). */
+export function chance(p) {
+  if (p == null || isNaN(p)) return '–';
+  const v = p * 100;
+  if (v > 99 && v < 100) return 'over 99%';
+  if (v >= 1) return `${Math.round(v)}%`;
+  if (v < 0.0001) return 'under 0.0001%';
+  return `${Number(v.toPrecision(2)).toFixed(Math.max(0, 1 - Math.floor(Math.log10(v))))}%`;
+}
+
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 
 /** "3 hours ago" from a unix timestamp (seconds) or a date string. */

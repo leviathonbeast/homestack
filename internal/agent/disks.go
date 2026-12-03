@@ -13,25 +13,36 @@ import (
 
 // Disk is one physical disk, with the SMART values that matter.
 type Disk struct {
-	Name         string    `json:"name"` // sdc, nvme0n1
-	Label        string    `json:"label"`
-	Role         string    `json:"role"` // pool name, cache, parity, system, or ""
-	Model        string    `json:"model"`
-	Serial       string    `json:"serial"`
-	Size         uint64    `json:"size"`
-	Rotational   bool      `json:"rotational"`
-	Transport    string    `json:"transport"`
-	Temp         *int      `json:"temp"`
-	Asleep       bool      `json:"asleep"`
-	Health       string    `json:"health"` // ok, failed, unknown
-	PowerOnHours *int      `json:"powerOnHours,omitempty"`
-	Reallocated  *int64    `json:"reallocated,omitempty"`
-	Pending      *int64    `json:"pending,omitempty"`
-	Offline      *int64    `json:"offline,omitempty"`
-	CRC          *int64    `json:"crc,omitempty"`
-	MediaErrors  *int64    `json:"mediaErrors,omitempty"`
-	WearUsed     *int      `json:"wearUsed,omitempty"`
-	Checked      time.Time `json:"checked"`
+	Name         string `json:"name"` // sdc, nvme0n1
+	Label        string `json:"label"`
+	Role         string `json:"role"` // pool name, cache, parity, system, or ""
+	Model        string `json:"model"`
+	Serial       string `json:"serial"`
+	Size         uint64 `json:"size"`
+	Rotational   bool   `json:"rotational"`
+	Transport    string `json:"transport"`
+	Temp         *int   `json:"temp"`
+	Asleep       bool   `json:"asleep"`
+	Health       string `json:"health"` // ok, failed, unknown
+	PowerOnHours *int   `json:"powerOnHours,omitempty"`
+	Reallocated  *int64 `json:"reallocated,omitempty"`
+	Pending      *int64 `json:"pending,omitempty"`
+	Offline      *int64 `json:"offline,omitempty"`
+	CRC          *int64 `json:"crc,omitempty"`
+	MediaErrors  *int64 `json:"mediaErrors,omitempty"`
+	WearUsed     *int   `json:"wearUsed,omitempty"`
+	// SnapRAID's estimate (failrate.go): failures a year to expect, the
+	// chance it fails in the next year, and the attribute behind it when
+	// that's above a healthy disk's. None for SSDs.
+	FailRate *float64 `json:"failRate,omitempty"`
+	FailProb *float64 `json:"failProb,omitempty"`
+	FailBy   int      `json:"failBy,omitempty"`
+	// Spin-ups in the last 24 hours (wakes.go).
+	SpinUps int `json:"spinUps"`
+	// The temperature alerts' limits for this kind of disk (disk-temp-check).
+	TempWarn int       `json:"tempWarn"`
+	TempCrit int       `json:"tempCrit"`
+	Checked  time.Time `json:"checked"`
 	// Reads and writes (io.go): bytes/s now, bytes since boot, and how
 	// long it has done nothing.
 	ReadBps      float64 `json:"readBps"`
@@ -220,6 +231,8 @@ func (p *diskPoller) poll(ctx context.Context) {
 		return
 	}
 	roles := a.roles(ctx)
+	limits := a.diskTempLimits()
+	prev := p.snapshot()
 	var out []Disk
 	for _, d := range ls.Blockdevices {
 		if d.Type != "disk" || d.Tran == "usb" || strings.HasPrefix(d.Name, "zd") || strings.HasPrefix(d.Name, "loop") {
@@ -233,22 +246,54 @@ func (p *diskPoller) poll(ctx context.Context) {
 		if disk.Label == "" {
 			disk.Label = d.Name
 		}
+		disk.TempWarn, disk.TempCrit = limits.of(disk)
 		p.smart(ctx, &disk)
 		if disk.Asleep {
 			// SMART can't be read without waking it: keep what it said last.
-			for _, prev := range p.snapshot() {
-				if prev.Name == disk.Name && prev.Serial == disk.Serial {
-					disk.Health, disk.PowerOnHours, disk.Reallocated, disk.Pending = prev.Health, prev.PowerOnHours, prev.Reallocated, prev.Pending
-					disk.Offline, disk.CRC, disk.MediaErrors, disk.WearUsed = prev.Offline, prev.CRC, prev.MediaErrors, prev.WearUsed
+			for _, old := range prev {
+				if old.Name == disk.Name && old.Serial == disk.Serial {
+					disk.Health, disk.PowerOnHours, disk.Reallocated, disk.Pending = old.Health, old.PowerOnHours, old.Reallocated, old.Pending
+					disk.Offline, disk.CRC, disk.MediaErrors, disk.WearUsed = old.Offline, old.CRC, old.MediaErrors, old.WearUsed
+					disk.FailRate, disk.FailProb, disk.FailBy = old.FailRate, old.FailProb, old.FailBy
 				}
 			}
 		}
 		out = append(out, disk)
 	}
 	sort.Slice(out, func(i, j int) bool { return diskOrder(out[i]) < diskOrder(out[j]) })
+	now := time.Now()
+	a.wakes.observe(prev, out, a.jobs.lockHolder, now)
+	for i := range out {
+		out[i].SpinUps = a.wakes.since(out[i], now.Add(-24*time.Hour))
+	}
 	p.mu.Lock()
 	p.disks = out
 	p.mu.Unlock()
+	a.temps.observe(out, now)
+}
+
+// tempLimits are the temperature alerts' limits for each kind of disk, as
+// disk-temp-check reads them from the alerts settings.
+type tempLimits struct{ hdd, ssd, nvme [2]int }
+
+func (a *Agent) diskTempLimits() tempLimits {
+	get := a.alertsInt
+	return tempLimits{
+		hdd:  [2]int{get("TEMP_WARN", 45), get("TEMP_CRIT", 50)},
+		ssd:  [2]int{get("SSD_TEMP_WARN", 60), get("SSD_TEMP_CRIT", 70)},
+		nvme: [2]int{get("NVME_TEMP_WARN", 65), get("NVME_TEMP_CRIT", 75)},
+	}
+}
+
+// of is a disk's warning and critical limit.
+func (l tempLimits) of(d Disk) (warn, crit int) {
+	switch {
+	case strings.HasPrefix(d.Name, "nvme"):
+		return l.nvme[0], l.nvme[1]
+	case !d.Rotational:
+		return l.ssd[0], l.ssd[1]
+	}
+	return l.hdd[0], l.hdd[1]
 }
 
 func diskOrder(d Disk) string {
@@ -284,7 +329,8 @@ type smartJSON struct {
 			Name  string `json:"name"`
 			Value int    `json:"value"`
 			Raw   struct {
-				Value int64 `json:"value"`
+				Value  int64  `json:"value"`
+				String string `json:"string"`
 			} `json:"raw"`
 		} `json:"table"`
 	} `json:"ata_smart_attributes"`
@@ -329,6 +375,19 @@ func (p *diskPoller) smart(ctx context.Context, d *Disk) {
 		d.PowerOnHours = &h
 	}
 	if s.ATA != nil {
+		raw := map[int]uint64{}
+		for _, at := range s.ATA.Table {
+			if _, used := smartFailRate[at.ID]; used {
+				raw[at.ID] = rawCount(at.Raw.String, at.Raw.Value)
+			}
+		}
+		if rate, by, ok := diskFailRate(raw, d.Model, d.Rotational); ok {
+			prob := failChance(rate)
+			d.FailRate, d.FailProb = &rate, &prob
+			if raw[by] > 0 {
+				d.FailBy = by
+			}
+		}
 		for _, at := range s.ATA.Table {
 			v := at.Raw.Value
 			switch at.ID {

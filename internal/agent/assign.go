@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -69,7 +70,7 @@ type ParitySlot struct {
 	Serial  string `json:"serial,omitempty"`
 	Size    uint64 `json:"size,omitempty"`
 	Failing bool   `json:"failing,omitempty"` // SMART
-	Used    uint64 `json:"used"`              // the parity file
+	Used    uint64 `json:"used"`              // on its disk: the parity file, near enough
 	Source  string `json:"source,omitempty"`  // its /etc/fstab source, when it isn't mounted
 }
 
@@ -104,7 +105,8 @@ type ArrayView struct {
 	Folders       []string          `json:"folders"`                 // share folders a new data disk gets
 	Busy          string            `json:"busy,omitempty"`
 	Op            *ReplaceSummary   `json:"op,omitempty"`
-	Shares        string            `json:"shares"` // the shares' mount (Layout), for the wording
+	Shares        string            `json:"shares"`         // the shares' mount (Layout), for the wording
+	Risk          *ArrayRisk        `json:"risk,omitempty"` // SnapRAID's chances for the next year (failrate.go)
 }
 
 type assignPlan struct {
@@ -116,7 +118,9 @@ type assignPlan struct {
 }
 
 // planAssign works out the slots, the spare disks and what each can take.
-func (a *Agent) planAssign(ctx context.Context) *assignPlan {
+// The Storage page asks for it every 30 seconds, so it reads no disk that's
+// asleep, unless readAll: when a disk job is about to start anyway.
+func (a *Agent) planAssign(ctx context.Context, readAll bool) *assignPlan {
 	p := &assignPlan{view: ArrayView{Parity: []ParitySlot{}, Data: []ArraySlot{}, Candidates: []AssignCandidate{}, Folders: []string{}, Shares: a.layout().Shares}}
 	v := &p.view
 	v.Op, v.Busy = a.replaceSummary(), a.jobs.lockHolder()
@@ -130,6 +134,7 @@ func (a *Agent) planAssign(ctx context.Context) *assignPlan {
 	disks := a.disks.snapshot()
 	v.Data = a.slots(ctx, pools, disks, a.parityStatus(ctx), false)
 	v.Parity = a.paritySlots(ctx, conf, disks)
+	v.Risk = slotsRisk(v.Parity, v.Data, disks)
 
 	v.Blocked = assignBlocked(a.opNow(), v.Data, v.Parity, pools)
 	for _, c := range a.candidates(ctx, disks, v.Data) {
@@ -150,22 +155,57 @@ func (a *Agent) planAssign(ctx context.Context) *assignPlan {
 		}
 	}
 
-	// The share folders: every top-level folder on the working data disks.
+	v.Folders = a.shareFolders(v.Data, disks, readAll)
+	return p
+}
+
+// The share folders each data disk had when last read, by its path.
+var dataFolders struct {
+	sync.Mutex
+	m map[string][]string
+}
+
+// shareFolders is every top-level folder on the working data disks, which
+// a new data disk gets. Reading a disk's folders can wake it when the
+// system no longer has them in memory, so a disk that's asleep isn't read
+// (unless readAll): its folders from when it was last read are used.
+func (a *Agent) shareFolders(slots []ArraySlot, disks []Disk, readAll bool) []string {
+	asleep := map[string]bool{}
+	for _, d := range disks {
+		asleep[d.Name] = d.Asleep
+	}
+	dataFolders.Lock()
+	defer dataFolders.Unlock()
+	if dataFolders.m == nil {
+		dataFolders.m = map[string][]string{}
+	}
 	seen := map[string]bool{}
-	for _, s := range v.Data {
+	out := []string{}
+	for _, s := range slots {
 		if !s.healthy() {
 			continue
 		}
-		ents, _ := os.ReadDir(a.sys(s.Path))
-		for _, e := range ents {
-			if n := e.Name(); e.IsDir() && !strings.HasPrefix(n, ".") && n != "lost+found" && !seen[n] {
+		// Asleep: what it had when last read (nothing, if it hasn't been
+		// read awake since the agent started), rather than wake it.
+		if readAll || !asleep[s.DevName] {
+			var names []string
+			ents, _ := os.ReadDir(a.sys(s.Path))
+			for _, e := range ents {
+				if n := e.Name(); e.IsDir() && !strings.HasPrefix(n, ".") && n != "lost+found" {
+					names = append(names, n)
+				}
+			}
+			dataFolders.m[s.Path] = names
+		}
+		for _, n := range dataFolders.m[s.Path] {
+			if !seen[n] {
 				seen[n] = true
-				v.Folders = append(v.Folders, n)
+				out = append(out, n)
 			}
 		}
 	}
-	slices.Sort(v.Folders)
-	return p
+	slices.Sort(out)
+	return out
 }
 
 // assignBlocked says why the array can't change now ("" when it can).
@@ -241,6 +281,11 @@ func assignReasons(c Candidate, data []ArraySlot, parity []ParitySlot) AssignCan
 }
 
 // paritySlots lists the parity levels in snapraid.conf and their disks.
+// The Storage page asks for it every 30 seconds, so nothing here may read a
+// disk: a sleeping parity disk would be woken each time. findmnt's UUID
+// column and blkid can probe the disk for it, so the UUID comes from udev's
+// /dev/disk/by-uuid links instead (a disk-access audit found findmnt
+// reading the parity disk 34 times for it).
 func (a *Agent) paritySlots(ctx context.Context, conf *snapConf, disks []Disk) []ParitySlot {
 	out := []ParitySlot{}
 	for _, c := range conf.parity {
@@ -249,13 +294,11 @@ func (a *Agent) paritySlots(ctx context.Context, conf *snapConf, disks []Disk) [
 		if s.Level == 0 {
 			s.Label = "Parity (" + c.Name + ")"
 		}
-		if o, err := a.cmd(ctx, 5*time.Second, "findmnt", "-rno", "SOURCE,FSTYPE,UUID", "--mountpoint", s.Mount); err == nil {
+		if o, err := a.cmd(ctx, 5*time.Second, "findmnt", "-rno", "SOURCE,FSTYPE", "--mountpoint", s.Mount); err == nil {
 			if f := strings.Fields(o); len(f) >= 2 {
-				s.Mounted, s.FSType = true, f[1]
-				if len(f) >= 3 {
-					s.UUID = f[2]
-				}
-				name := a.parentDisk(ctx, strings.SplitN(f[0], "[", 2)[0])
+				src := strings.SplitN(f[0], "[", 2)[0]
+				s.Mounted, s.FSType, s.UUID = true, f[1], a.uuidOf(src)
+				name := a.parentDisk(ctx, src)
 				for _, d := range disks {
 					if d.Name == name {
 						s.DevName, s.Model, s.Serial, s.Size, s.Failing = d.Name, d.Model, d.Serial, d.Size, d.Health == "failed"
@@ -271,8 +314,8 @@ func (a *Agent) paritySlots(ctx context.Context, conf *snapConf, disks []Disk) [
 				s.Source, s.FSType = f[0], f[2]
 				if u, ok := strings.CutPrefix(f[0], "UUID="); ok {
 					s.UUID = u
-					if o, err := a.cmd(ctx, 5*time.Second, "blkid", "-U", u); err == nil && strings.TrimSpace(o) != "" {
-						name := a.parentDisk(ctx, strings.TrimSpace(o))
+					if dev := a.byUUID(u); dev != "" {
+						name := a.parentDisk(ctx, dev)
 						for _, d := range disks {
 							if d.Name == name {
 								s.DevName, s.Model, s.Serial, s.Size, s.Failing = d.Name, d.Model, d.Serial, d.Size, d.Health == "failed"
@@ -282,8 +325,15 @@ func (a *Agent) paritySlots(ctx context.Context, conf *snapConf, disks []Disk) [
 					}
 				}
 			}
-		} else if fi, err := os.Stat(a.sys(c.Path)); err == nil {
-			s.Used = uint64(fi.Size())
+		} else {
+			// The parity disk's used space, from the filesystem's own counts
+			// (statfs, kept in memory): looking at the parity file itself
+			// can read the disk when its details aren't in memory any more.
+			// It's the parity file, give or take a few megabytes.
+			var sfs syscall.Statfs_t
+			if err := syscall.Statfs(a.sys(s.Mount), &sfs); err == nil {
+				s.Used = (sfs.Blocks - sfs.Bfree) * uint64(sfs.Bsize)
+			}
 		}
 		out = append(out, s)
 	}
@@ -549,7 +599,7 @@ func (a *Agent) assignStart(ctx context.Context, req assignReq) error {
 func (a *Agent) assignOpFor(ctx context.Context, req assignReq) (*ReplaceOp, error) {
 	// The package's refuse, with no job beside it.
 	refuse := func(f string, args ...any) (*ReplaceOp, error) { return nil, refuse(f, args...) }
-	p := a.planAssign(ctx)
+	p := a.planAssign(ctx, true)
 	v := p.view
 	if v.Blocked != "" {
 		return refuse("%s", v.Blocked)
@@ -613,6 +663,10 @@ func (a *Agent) assignOpFor(ctx context.Context, req assignReq) (*ReplaceOp, err
 		}
 		if v.ParityBlocked != "" {
 			return refuse("%s", v.ParityBlocked)
+		}
+		if s != nil && s.Mounted && s.UUID == "" {
+			// No udev link: ask findmnt, now that the disk is being worked on.
+			s.UUID = a.mountedUUID(ctx, s.Mount)
 		}
 		if err := parityCheck(req.Action, s); err != nil {
 			return nil, err
@@ -1866,7 +1920,7 @@ func (a *Agent) removeSnapLine(op *ReplaceOp, match func(f []string) bool) error
 // ---------- API ----------
 
 func (a *Agent) getArray(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, a.planAssign(r.Context()).view)
+	writeJSON(w, 200, a.planAssign(r.Context(), false).view)
 }
 
 func (a *Agent) postArray(w http.ResponseWriter, r *http.Request) {
@@ -1884,5 +1938,5 @@ func (a *Agent) postArray(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.refresh(context.Background())
-	writeJSON(w, 200, a.planAssign(r.Context()).view)
+	writeJSON(w, 200, a.planAssign(r.Context(), false).view)
 }

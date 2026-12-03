@@ -67,9 +67,11 @@ type Agent struct {
 	fans  *fanController
 	net   *netManager
 	arc   *arcManager
-	ups   *upsMonitor // the UPS page's history and events (upspage.go)
-	diffs diffStore   // the newest snapraid diff (differences.go)
-	recMu sync.Mutex  // recovery.json
+	ups   *upsMonitor  // the UPS page's history and events (upspage.go)
+	diffs diffStore    // the newest snapraid diff (differences.go)
+	temps *tempHistory // each disk's last day of temperatures (temps.go)
+	wakes *wakeLog     // each disk's spin-ups over the last week (wakes.go)
+	recMu sync.Mutex   // recovery.json
 
 	xattr xattrOps    // mergerfs control files (faked in tests)
 	lay   layoutCache // where the storage is mounted (layout.go)
@@ -143,6 +145,8 @@ func New(opt Options) *Agent {
 	a.arc = newARCManager(a)
 	a.io = newIOTracker()
 	a.ups = &upsMonitor{path: filepath.Join(opt.StateDir, "ups.json")}
+	a.temps = &tempHistory{path: filepath.Join(opt.StateDir, "disk-temps.json")}
+	a.wakes = &wakeLog{path: filepath.Join(opt.StateDir, "disk-wakes.json")}
 	return a
 }
 
@@ -336,6 +340,7 @@ func (a *Agent) routes() http.Handler {
 	mux.HandleFunc("GET /v1/runs", a.getRuns)
 	mux.HandleFunc("GET /v1/runs/log", a.getRunLog)
 	mux.HandleFunc("GET /v1/disks/smart", a.getSMART)
+	mux.HandleFunc("GET /v1/disks/history", a.getDiskHistory)
 	mux.HandleFunc("GET /v1/mover", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, a.moverView())
 	})

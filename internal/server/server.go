@@ -182,6 +182,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/host/runs", a(s.proxyAgent("GET", "/v1/runs")))
 	mux.HandleFunc("GET /api/host/runs/log", a(s.proxyAgent("GET", "/v1/runs/log")))
 	mux.HandleFunc("GET /api/host/disks/smart", a(s.proxyAgent("GET", "/v1/disks/smart")))
+	mux.HandleFunc("GET /api/host/disks/history", a(s.proxyAgent("GET", "/v1/disks/history")))
 	mux.HandleFunc("GET /api/host/mover", a(s.proxyAgent("GET", "/v1/mover")))
 	mux.HandleFunc("PUT /api/host/mover", a(s.proxyAgent("PUT", "/v1/mover")))
 	mux.HandleFunc("GET /api/host/fans/config", a(s.proxyAgent("GET", "/v1/fans/config")))

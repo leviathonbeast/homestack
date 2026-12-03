@@ -48,6 +48,29 @@ type SMARTDetail struct {
 	Messages     []string    `json:"messages,omitempty"`    // smartctl couldn't read something that matters
 	Notes        []string    `json:"notes,omitempty"`       // optional logs the disk doesn't offer
 	SelfTestNote string      `json:"selfTestNote,omitempty"`
+	Flags        *SMARTFlags `json:"flags,omitempty"`
+	// SnapRAID's estimate (failrate.go): failures a year, the chance it
+	// fails in the next year, and the attribute behind it when that's
+	// above a healthy disk's. None for SSDs.
+	FailRate *float64 `json:"failRate,omitempty"`
+	FailProb *float64 `json:"failProb,omitempty"`
+	FailBy   int      `json:"failBy,omitempty"`
+	// From the poller: the temperature alerts' limits for this disk, and
+	// whether it's a disk that's spun down (its spin-ups are worth a look).
+	TempWarn  int  `json:"tempWarn"`
+	TempCrit  int  `json:"tempCrit"`
+	Spinnable bool `json:"spinnable"`
+}
+
+// SMARTFlags are what smartctl's exit status says about the disk (its bits
+// 3 to 7), as SnapRAID's smart command reports them: FAIL, PREFAIL,
+// logfail, logerr and selferr.
+type SMARTFlags struct {
+	Failing       bool `json:"failing"`       // the disk's own verdict: failing
+	PreFail       bool `json:"preFail"`       // a pre-fail attribute is at or below its threshold now
+	PreFailLogged bool `json:"preFailLogged"` // one was in the past
+	ErrorLogged   bool `json:"errorLogged"`   // its error log has errors
+	SelfTestError bool `json:"selfTestError"` // its self-test log has errors
 }
 
 // reOptionalLog matches smartctl's messages about logs a disk may not keep:
@@ -110,6 +133,7 @@ type smartDetailJSON struct {
 			String   string `json:"string"`
 			Severity string `json:"severity"`
 		} `json:"messages"`
+		ExitStatus *int `json:"exit_status"`
 	} `json:"smartctl"`
 	Device struct {
 		Protocol string `json:"protocol"`
@@ -242,6 +266,30 @@ func (a *Agent) smartDetail(ctx context.Context, d Disk, wake bool) (SMARTDetail
 	out, _ := a.cmd(ctx, 30*time.Second, "smartctl", append(args, filepath.Join("/dev", d.Name))...)
 	v, err := parseSMARTDetail([]byte(out))
 	v.Name, v.Label = d.Name, d.Label
+	v.TempWarn, v.TempCrit, v.Spinnable = d.TempWarn, d.TempCrit, spinEligible(d)
+	if err == nil && !v.Asleep {
+		raw := map[int]uint64{}
+		for _, at := range v.Attributes {
+			if _, used := smartFailRate[at.ID]; used {
+				raw[at.ID] = rawCount(at.RawText, at.Raw)
+			}
+		}
+		rotational := d.Rotational
+		if v.RPM != nil {
+			rotational = *v.RPM > 0
+		}
+		model := v.Model
+		if model == "" {
+			model = d.Model
+		}
+		if rate, by, ok := diskFailRate(raw, model, rotational); ok {
+			prob := failChance(rate)
+			v.FailRate, v.FailProb = &rate, &prob
+			if raw[by] > 0 {
+				v.FailBy = by
+			}
+		}
+	}
 	return v, err
 }
 
@@ -277,6 +325,9 @@ func parseSMARTDetail(out []byte) (SMARTDetail, error) {
 		return v, nil
 	}
 	v.Asleep = false
+	if e := s.Smartctl.ExitStatus; e != nil {
+		v.Flags = &SMARTFlags{Failing: *e&(1<<3) != 0, PreFail: *e&(1<<4) != 0, PreFailLogged: *e&(1<<5) != 0, ErrorLogged: *e&(1<<6) != 0, SelfTestError: *e&(1<<7) != 0}
+	}
 
 	v.Protocol, v.Family, v.Model, v.Serial, v.Firmware = s.Device.Protocol, s.ModelFamily, s.ModelName, s.Serial, s.Firmware
 	if s.WWN != nil {

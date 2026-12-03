@@ -61,7 +61,7 @@ var scheduleTasks = []taskDef{
 	{ID: "parity-check", Title: "Parity check", Desc: "Checks part of the array against parity (8% a run), so everything is checked about every three months.",
 		Command: "snapraid-job scrub", NeedsParity: true, Action: "parity-check",
 		Default: Schedule{Every: "weekly", Hour: 6, Weekdays: []int{0}}},
-	{ID: "parity-status", Title: "Parity status", Desc: "Reads SnapRAID's status (from its content file, not the disks) for the Storage and Recovery pages, and alerts when parity checks have found silent errors. Homestack reads it after every sync, check and heal too.",
+	{ID: "parity-status", Title: "Parity status", Desc: "Homestack reads SnapRAID's status as each sync, check and heal finishes, while the disks still spin, and alerts if silent errors were found. This catches SnapRAID run by hand: it reads the status again only when SnapRAID has saved its content file since, from a copy on the boot or cache disk, so it never wakes a sleeping disk.",
 		Command: "snapraid-job status", NeedsParity: true, Action: "parity-status", AllowMinutes: true,
 		Default: Schedule{Enabled: true, Every: "minutes", Interval: 30}},
 	{ID: "backup", Title: "Backup", Desc: "Saves Homestack's and the server's settings, encrypted, to the backups folder (Settings → Backups), keeping the newest. Alerts if it fails.",
@@ -371,7 +371,91 @@ func (a *Agent) schedulesView() schedulesView {
 		v.Tasks = append(v.Tasks, tv)
 	}
 	v.Warnings = scheduleWarnings(cur, now)
+	v.Warnings = append(v.Warnings, wearWarnings(a.nightJobs(cur), time.Duration(a.loadSpin().DelayMinutes)*time.Minute)...)
 	return v
+}
+
+// nightJob is a scheduled job that reads or writes the data disks, with
+// when it starts and how long it took last time.
+type nightJob struct {
+	id, title string
+	s         Schedule
+	took      time.Duration // last time; 0: not known
+	waits     bool          // waits for another storage task to finish (the parity jobs)
+}
+
+// nightJobs are the enabled jobs that spin the data disks up: the mover
+// (when there's something to move), the parity sync and check, and the
+// backup when its folder is in the shares (it lists the folder on every
+// data disk).
+func (a *Agent) nightJobs(cur map[string]Schedule) []nightJob {
+	var out []nightJob
+	for _, t := range scheduleTasks {
+		s := cur[t.ID]
+		if !s.Enabled || (s.Every != "daily" && s.Every != "weekly") {
+			continue
+		}
+		switch t.ID {
+		case "mover", "parity-sync", "parity-check":
+		case "backup":
+			if !strings.HasPrefix(a.loadBackupSettings().Dir, a.layout().Shares+"/") {
+				continue
+			}
+		default:
+			continue
+		}
+		j := nightJob{id: t.ID, title: t.Title, s: s, waits: t.ID == "parity-sync" || t.ID == "parity-check"}
+		if r := a.jobs.lastResult(t.Action); r != nil {
+			f := r.Finished.Local()
+			d := time.Duration((f.Hour()*60+f.Minute())-(s.Hour*60+s.Minute)) * time.Minute
+			if d < 0 {
+				d += 24 * time.Hour
+			}
+			if d < 12*time.Hour {
+				j.took = d
+			}
+		}
+		out = append(out, j)
+	}
+	return out
+}
+
+// wearWarnings points out nightly jobs far enough apart that the disks spin
+// down between them and up again for the next: a start each night that
+// needn't happen, and each start wears a hard disk's motor and heads a
+// little. Only when disks are spun down (delay > 0). The jobs are taken in
+// the order they run through the night (from noon to noon).
+func wearWarnings(jobs []nightJob, delay time.Duration) []string {
+	w := []string{}
+	if delay <= 0 || len(jobs) < 2 {
+		return w
+	}
+	night := func(s Schedule) int { return ((s.Hour*60 + s.Minute) - 12*60 + 24*60) % (24 * 60) }
+	sort.SliceStable(jobs, func(i, j int) bool { return night(jobs[i].s) < night(jobs[j].s) })
+	clock := func(m int) string { m = (m + 12*60) % (24 * 60); return fmt.Sprintf("%02d:%02d", m/60, m%60) }
+	for i := 0; i+1 < len(jobs); i++ {
+		a, b := jobs[i], jobs[i+1]
+		end := night(a.s) + int(a.took/time.Minute)
+		gap := night(b.s) - end
+		if gap <= int(delay/time.Minute) {
+			continue
+		}
+		when := ""
+		if a.s.Every == "weekly" || b.s.Every == "weekly" {
+			when = " on the days both run"
+		}
+		first := fmt.Sprintf("%s starts at %s", a.title, clock(night(a.s)))
+		if a.took > 0 {
+			first = fmt.Sprintf("%s was done by %s last time", a.title, clock(end))
+		}
+		fix := fmt.Sprintf("Start %s soon after %s is usually done.", b.title, a.title)
+		if b.waits {
+			fix = fmt.Sprintf("Start %s a few minutes after %s instead: it waits for %s to finish (up to 6 hours), then runs while the disks still spin.", b.title, a.title, a.title)
+		}
+		w = append(w, fmt.Sprintf("%s and %s starts at %s%s: %d minutes later, longer than the %d-minute spin-down delay, so the disks spin down in between and up again. Each start wears a hard disk a little. %s",
+			first, b.title, clock(night(b.s)), when, gap, int(delay/time.Minute), fix))
+	}
+	return w
 }
 
 // scheduleWarnings points out clashes. The shared lock keeps them safe, so
@@ -384,9 +468,6 @@ func scheduleWarnings(cur map[string]Schedule, now time.Time) []string {
 	}
 	if sync.Enabled && mover.Enabled {
 		ms, ss := mover.next(now), sync.next(now)
-		if ms != nil && ss != nil && ss.Sub(*ms) >= 0 && ss.Sub(*ms) < time.Hour && mover.Every == "daily" && sync.Every == "daily" {
-			w = append(w, "Parity sync starts less than an hour after the mover. If the mover is still going, the sync waits for it, but only for an hour; after that it skips the night. Leave a bigger gap if the mover often runs long.")
-		}
 		if ms != nil && ss != nil && ss.Before(*ms) && ms.Sub(*ss) < 12*time.Hour && mover.Every == "daily" && sync.Every == "daily" {
 			w = append(w, "Parity sync runs before the mover, so files moved tonight aren't protected until tomorrow night's sync. Put the sync after the mover.")
 		}
